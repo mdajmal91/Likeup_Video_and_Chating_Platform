@@ -8,6 +8,10 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "url";
 
 import healthRoutes, { readyHandler } from "./routes/health.routes.js";
+import {
+  buildContentSecurityPolicy,
+  inlineScriptHashes,
+} from "./utils/clientCsp.js";
 import authRoutes from "./routes/authRoutes.js";
 import postRoutes from "./routes/postRoutes.js";
 import uploadRoutes from "./routes/uploadRoutes.js";
@@ -20,8 +24,22 @@ import callRoutes from "./routes/callRoutes.js";
 
 const app = express();
 
+// Render (and any other reverse proxy) terminates TLS and forwards the real
+// protocol and host. Without trusting the proxy, `req.secure` stays false and
+// secure session cookies are silently dropped by the browser.
+app.set("trust proxy", 1);
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// The Vite production build. Serving it from this service keeps the frontend
+// and the API on one origin, so the httpOnly session cookie is first-party.
+const clientDistDirectory = process.env.CLIENT_DIST_DIR
+  ? path.resolve(process.env.CLIENT_DIST_DIR)
+  : path.resolve(__dirname, "..", "frontend", "dist");
+
+const clientIndexFile = path.join(clientDistDirectory, "index.html");
+const hasClientBuild = fs.existsSync(clientIndexFile);
 
 // Request logging
 app.use((req, res, next) => {
@@ -117,10 +135,17 @@ app.use(
 );
 
 // Security
+const scriptHashes = hasClientBuild
+  ? inlineScriptHashes(clientIndexFile)
+  : [];
+
 app.use(
   helmet({
     crossOriginResourcePolicy: {
       policy: "cross-origin",
+    },
+    contentSecurityPolicy: {
+      directives: buildContentSecurityPolicy(scriptHashes),
     },
   })
 );
@@ -134,12 +159,33 @@ app.use(cookieParser());
 app.use("/api/health", healthRoutes);
 app.get("/api/ready", readyHandler);
 
-// Backend root route
+// Static SPA assets. Hashed asset filenames can be cached hard; the HTML shell
+// must always be revalidated so a new deploy is picked up immediately.
+if (hasClientBuild) {
+  app.use(
+    express.static(clientDistDirectory, {
+      index: false,
+      maxAge: "1h",
+      setHeaders(res, filePath) {
+        if (filePath.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      },
+    })
+  );
+}
+
+// Root route. When the SPA is bundled, the root is the app itself; a pure API
+// deployment still reports its status as JSON.
 app.get("/", (req, res) => {
-  res.json({
+  if (hasClientBuild) {
+    return res.sendFile(clientIndexFile);
+  }
+
+  return res.json({
     success: true,
     message: "LikeUp Backend is running",
-    frontend: "Deployed separately",
+    frontend: "Not bundled in this deployment",
     health: "/api/health",
   });
 });
@@ -178,6 +224,19 @@ app.use("/api", (req, res) => {
     path: req.originalUrl,
   });
 });
+
+// SPA fallback. Client routes such as /login, /chat or /profile must survive a
+// hard refresh instead of returning 404. API, uploads and socket paths are
+// excluded so their 404s and handlers keep working.
+if (hasClientBuild) {
+  app.get(
+    /^(?!\/api(?:\/|$)|\/uploads(?:\/|$)|\/socket\.io(?:\/|$)).*/,
+    (req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(clientIndexFile);
+    }
+  );
+}
 
 // Error handler
 app.use((err, req, res, next) => {

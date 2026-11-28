@@ -1,5 +1,7 @@
 import axios from "axios";
 
+import { authLog, describeApiError } from "./authDiagnostics";
+
 const configuredBase = (import.meta.env.VITE_API_URL || "")
   .trim()
   .replace(/\/+$/, "");
@@ -26,50 +28,75 @@ const api = axios.create({
   },
 });
 
-// Response interceptor
+// Endpoints whose own 401 means "the credentials you just sent are wrong" or
+// "you are already signed out". They must never raise the global session modal.
+const SESSION_ENDPOINT_PATTERN =
+  /^\/auth\/(?:login|register|logout|me|diagnostics|forgot-password|reset-password)\b/;
+
+function requestPath(config) {
+  const rawUrl = String(config?.url || "");
+  const withoutQuery = rawUrl.split("?")[0].split("#")[0];
+  const baseUrl = String(config?.baseURL || "");
+
+  const relative = baseUrl && withoutQuery.startsWith(baseUrl)
+    ? withoutQuery.slice(baseUrl.length)
+    : withoutQuery;
+
+  return relative.startsWith("/") ? relative : `/${relative}`;
+}
+
+export function isSessionEndpoint(config) {
+  return SESSION_ENDPOINT_PATTERN.test(requestPath(config));
+}
+
 api.interceptors.response.use(
   (response) => response,
 
   (error) => {
     const status = error.response?.status;
-    const code = error.response?.data?.code;
-    const requestUrl = error.config?.url || "";
+    const payload = error.response?.data || {};
+    const path = requestPath(error.config);
 
-    // Do not trigger login popup for login/register/logout
-    const authEndpoints = [
-      "/auth/login",
-      "/auth/register",
-      "/auth/logout",
-      "/auth/me",
-    ];
+    if (status && status >= 400) {
+      authLog("api_error", {
+        status,
+        path,
+        code: payload.code || "",
+        reason: payload.reason || "",
+      });
+    }
 
-    const isAuthEndpoint = authEndpoints.some((endpoint) =>
-      requestUrl.includes(endpoint)
-    );
-
-    // Trigger login event only for protected non-auth requests
-    if (
+    // A protected endpoint said the session is gone. Report it as a *suspicion*
+    // only: AuthContext re-validates with /auth/me before clearing the user, so
+    // an unrelated 401 can never log a signed-in user out.
+    const shouldRevalidate =
       status === 401 &&
-      code === "AUTH_REQUIRED" &&
-      !isAuthEndpoint &&
-      typeof window !== "undefined"
-    ) {
+      payload.code === "AUTH_REQUIRED" &&
+      !isSessionEndpoint(error.config) &&
+      typeof window !== "undefined";
+
+    if (shouldRevalidate) {
+      authLog("session_revalidation_requested", {
+        path,
+        reason: payload.reason || "",
+      });
+
       window.dispatchEvent(
         new CustomEvent("likeup-auth-required", {
           detail: {
+            suspect: true,
             reason:
-              error.response?.data?.message ||
+              payload.message ||
               "Your session expired. Please sign in again.",
-            redirectTo:
-              window.location.pathname +
-              window.location.search,
+            serverReason: payload.reason || "",
+            redirectTo: window.location.pathname + window.location.search,
           },
         })
       );
     }
 
     const message =
-      error.response?.data?.message ||
+      payload.message ||
       (status === 429
         ? "Too many requests. Wait a moment and try again."
         : error.response
@@ -77,6 +104,10 @@ api.interceptors.response.use(
           : error.message || "Network error. Please try again.");
 
     error.message = message;
+
+    if (!status) {
+      authLog("network_error", describeApiError(error));
+    }
 
     return Promise.reject(error);
   }

@@ -4,9 +4,13 @@ import jwt from "jsonwebtoken";
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import mongoose from "mongoose";
+import {
+  clearSessionCookie,
+  sessionCookieOptions,
+  setSessionCookie,
+} from "../utils/sessionCookie.js";
+import { logAuthEvent } from "../utils/authLog.js";
 
-const COOKIE_NAME = "likeup_session";
-const SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const RESET_TTL_MS = 15 * 60 * 1000;
 
 // Database check
@@ -20,19 +24,6 @@ function databaseUnavailable(res) {
   });
 
   return true;
-}
-
-// Cookie configuration
-function cookieOptions(rememberMe = false) {
-  const isProduction = process.env.NODE_ENV === "production";
-
-  return {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? "none" : "lax",
-    path: "/",
-    ...(rememberMe ? { maxAge: SESSION_AGE_MS } : {}),
-  };
 }
 
 // Safe user response
@@ -82,10 +73,12 @@ function validEmail(email) {
 }
 
 // Send session cookie
-function sendSession(res, user, rememberMe = true) {
+function sendSession(req, res, user, rememberMe = true) {
   const token = createToken(user);
 
-  res.cookie(COOKIE_NAME, token, cookieOptions(rememberMe));
+  setSessionCookie(req, res, token, rememberMe !== false);
+
+  return sessionCookieOptions(req, rememberMe !== false);
 }
 
 // REGISTER
@@ -180,7 +173,12 @@ export const registerUser = async (req, res) => {
       profilePhoto: profilePhoto || "",
     });
 
-    sendSession(res, user, true);
+    const cookie = sendSession(req, res, user, true);
+
+    logAuthEvent(req, "auth_register_success", {
+      userId: String(user._id),
+      sessionCookie: { sameSite: cookie.sameSite, secure: cookie.secure },
+    });
 
     return res.status(201).json({
       success: true,
@@ -256,9 +254,11 @@ export const loginUser = async (req, res) => {
     }).select("+password");
 
     if (!user) {
+      logAuthEvent(req, "auth_login_failed", { reason: "USER_NOT_FOUND" });
+
       return res.status(401).json({
         success: false,
-        message: "User not found.",
+        message: "Invalid credentials. Check your details and try again.",
       });
     }
 
@@ -268,13 +268,21 @@ export const loginUser = async (req, res) => {
     );
 
     if (!passwordMatch) {
+      logAuthEvent(req, "auth_login_failed", { reason: "PASSWORD_MISMATCH" });
+
       return res.status(401).json({
         success: false,
-        message: "Wrong password.",
+        message: "Invalid credentials. Check your details and try again.",
       });
     }
 
-    sendSession(res, user, rememberMe !== false);
+    const cookie = sendSession(req, res, user, rememberMe !== false);
+
+    logAuthEvent(req, "auth_login_success", {
+      userId: String(user._id),
+      rememberMe: rememberMe !== false,
+      sessionCookie: { sameSite: cookie.sameSite, secure: cookie.secure },
+    });
 
     return res.json({
       success: true,
@@ -319,7 +327,9 @@ export const logoutUser = async (req, res) => {
       await req.user.save();
     }
 
-    res.clearCookie(COOKIE_NAME, cookieOptions());
+    clearSessionCookie(req, res);
+
+    logAuthEvent(req, "auth_logout", { hadSession: Boolean(req.user) });
 
     return res.json({
       success: true,
@@ -636,7 +646,9 @@ export const resetPassword = async (req, res) => {
 
     await user.save();
 
-    res.clearCookie(COOKIE_NAME, cookieOptions());
+    clearSessionCookie(req, res);
+
+    logAuthEvent(req, "auth_password_reset", {});
 
     return res.json({
       success: true,

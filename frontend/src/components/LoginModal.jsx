@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { LogIn, UserPlus, X } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -10,6 +10,7 @@ export default function LoginModal() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const submitGuard = useRef(false);
 
   useEffect(() => {
     if (!loginPrompt) return undefined;
@@ -23,13 +24,21 @@ export default function LoginModal() {
 
   async function submit(event) {
     event.preventDefault();
+
+    // Never submit the same credentials twice (double click / Enter spam).
+    if (submitGuard.current) return;
+
+    submitGuard.current = true;
     setError("");
+
     try {
       await login(identifier, password);
       closeLoginModal();
       navigate(returnTo, { replace: false });
     } catch (loginError) {
       setError(loginError.message || "Login failed. Please try again.");
+    } finally {
+      submitGuard.current = false;
     }
   }
 
