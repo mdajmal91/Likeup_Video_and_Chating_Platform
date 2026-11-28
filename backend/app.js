@@ -20,12 +20,20 @@ import callRoutes from "./routes/callRoutes.js";
 
 const app = express();
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Request logging
 app.use((req, res, next) => {
   req.id = randomUUID();
   res.setHeader("X-Request-Id", req.id);
+
   const startedAt = process.hrtime.bigint();
+
   res.on("finish", () => {
-    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    const durationMs =
+      Number(process.hrtime.bigint() - startedAt) / 1e6;
+
     console.info(JSON.stringify({
       level: "info",
       event: "http_request",
@@ -36,22 +44,21 @@ app.use((req, res, next) => {
       durationMs: Math.round(durationMs * 100) / 100,
     }));
   });
+
   next();
 });
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
+// Frontend build path
 const frontendDist = path.resolve(__dirname, "../frontend/dist");
 const frontendIndex = path.join(frontendDist, "index.html");
+
 const uploadDirectory = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
   : path.join(__dirname, "uploads");
+
 fs.mkdirSync(uploadDirectory, { recursive: true });
-// Build the set of trusted origins.
-// RENDER_EXTERNAL_URL is automatically injected by Render on every deploy.
-// CLIENT_URL and CLIENT_URLS can be set manually in the Render dashboard for
-// extra origins (e.g. a custom domain or a separate static-site URL).
+
+// CORS
 const allowedOrigins = new Set([
   "http://localhost:5001",
   "http://localhost:5173",
@@ -60,52 +67,74 @@ const allowedOrigins = new Set([
   ...(process.env.CLIENT_URLS || "").split(","),
   process.env.CLIENT_URL || "",
   process.env.RENDER_EXTERNAL_URL || "",
-  // Always trust the backend's own public URL so same-domain axios calls work.
   "https://likeup-video-and-chating-platform.onrender.com",
 ].map((origin) => origin.trim()).filter(Boolean));
 
-// Allow any *.onrender.com subdomain for Render preview deploys and
-// any origin that matches CLIENT_URL_PATTERN (optional regex in env).
 const clientUrlPattern = process.env.CLIENT_URL_PATTERN
   ? new RegExp(process.env.CLIENT_URL_PATTERN)
   : null;
 
 function isAllowedOrigin(origin) {
-  if (!origin) return true; // same-origin or server-to-server — always allow
+  if (!origin) return true;
   if (allowedOrigins.has(origin)) return true;
-  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(origin)) return true;
-  if (clientUrlPattern && clientUrlPattern.test(origin)) return true;
+
+  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(origin))
+    return true;
+
+  if (clientUrlPattern && clientUrlPattern.test(origin))
+    return true;
+
   return false;
 }
 
-// Health must remain available even when the database, Helmet policy, or the
-// main CORS middleware is unhealthy. Keep this route first and independent.
+// Health route
 app.use("/api/health", (req, res, next) => {
   const origin = req.headers.origin;
+
   if (origin && isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, Range");
-    res.setHeader("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length, Content-Type");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Accept, Authorization, Content-Type, Range"
+    );
+    res.setHeader(
+      "Access-Control-Expose-Headers",
+      "Accept-Ranges, Content-Range, Content-Length, Content-Type"
+    );
     res.vary("Origin");
   }
-  if (req.method === "OPTIONS") return res.sendStatus(204);
+
+  if (req.method === "OPTIONS")
+    return res.sendStatus(204);
+
   return healthRoutes(req, res, next);
 });
 
 // Middleware
-app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
 
 app.use(
   cors({
     origin(origin, callback) {
-      if (isAllowedOrigin(origin)) return callback(null, true);
+      if (isAllowedOrigin(origin))
+        return callback(null, true);
+
       return callback(new Error("Origin is not allowed by CORS."));
     },
     credentials: true,
     allowedHeaders: ["Accept", "Authorization", "Content-Type", "Range"],
-    exposedHeaders: ["Accept-Ranges", "Content-Range", "Content-Length", "Content-Type"],
+    exposedHeaders: [
+      "Accept-Ranges",
+      "Content-Range",
+      "Content-Length",
+      "Content-Type",
+    ],
   })
 );
 
@@ -114,15 +143,18 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
 // Uploads
-app.use("/uploads", express.static(uploadDirectory, {
-  maxAge: "1d",
-  setHeaders(res) {
-    res.setHeader("Accept-Ranges", "bytes");
-    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-  },
-}));
+app.use(
+  "/uploads",
+  express.static(uploadDirectory, {
+    maxAge: "1d",
+    setHeaders(res) {
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    },
+  })
+);
 
-// API Routes
+// API routes
 app.use("/api/auth", authRoutes);
 app.get("/api/ready", readyHandler);
 app.use("/api/posts", postRoutes);
@@ -143,27 +175,24 @@ app.use("/api", (req, res) => {
   });
 });
 
-// Frontend build check
+// Frontend serving
 if (fs.existsSync(frontendIndex)) {
   console.log("Frontend build found:", frontendIndex);
 
-  // Serve frontend assets
   app.use(
     express.static(frontendDist, {
       index: false,
     })
   );
 
-  // Main website URL
   app.get("/", (req, res) => {
     res.sendFile(frontendIndex);
   });
 
   // React Router fallback
   app.get("/{*splat}", (req, res, next) => {
-    if (!req.accepts("html")) {
+    if (!req.accepts("html"))
       return next();
-    }
 
     res.sendFile(frontendIndex, (error) => {
       if (error) next(error);
@@ -174,15 +203,13 @@ if (fs.existsSync(frontendIndex)) {
 
   app.get("/", (req, res) => {
     res.status(503).send(
-      "Frontend build missing. Run npm run build inside frontend folder."
+      "Frontend build missing. Frontend must be built before starting backend."
     );
   });
 }
 
 // Error handler
 app.use((err, req, res, next) => {
-  // Log the stack only; body-parser errors can carry the raw request body,
-  // which may contain passwords or reset tokens.
   console.error(JSON.stringify({
     level: "error",
     event: "http_error",
@@ -194,7 +221,9 @@ app.use((err, req, res, next) => {
     message: err.message || "Request failed",
   }));
 
-  res.status(err.status || (err.code === "LIMIT_FILE_SIZE" ? 413 : 500)).json({
+  res.status(
+    err.status || (err.code === "LIMIT_FILE_SIZE" ? 413 : 500)
+  ).json({
     success: false,
     requestId: req.id,
     message:
