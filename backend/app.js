@@ -48,6 +48,10 @@ const uploadDirectory = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
   : path.join(__dirname, "uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
+// Build the set of trusted origins.
+// RENDER_EXTERNAL_URL is automatically injected by Render on every deploy.
+// CLIENT_URL and CLIENT_URLS can be set manually in the Render dashboard for
+// extra origins (e.g. a custom domain or a separate static-site URL).
 const allowedOrigins = new Set([
   "http://localhost:5001",
   "http://localhost:5173",
@@ -56,13 +60,29 @@ const allowedOrigins = new Set([
   ...(process.env.CLIENT_URLS || "").split(","),
   process.env.CLIENT_URL || "",
   process.env.RENDER_EXTERNAL_URL || "",
+  // Always trust the backend's own public URL so same-domain axios calls work.
+  "https://likeup-video-and-chating-platform.onrender.com",
 ].map((origin) => origin.trim()).filter(Boolean));
+
+// Allow any *.onrender.com subdomain for Render preview deploys and
+// any origin that matches CLIENT_URL_PATTERN (optional regex in env).
+const clientUrlPattern = process.env.CLIENT_URL_PATTERN
+  ? new RegExp(process.env.CLIENT_URL_PATTERN)
+  : null;
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true; // same-origin or server-to-server — always allow
+  if (allowedOrigins.has(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(origin)) return true;
+  if (clientUrlPattern && clientUrlPattern.test(origin)) return true;
+  return false;
+}
 
 // Health must remain available even when the database, Helmet policy, or the
 // main CORS middleware is unhealthy. Keep this route first and independent.
 app.use("/api/health", (req, res, next) => {
   const origin = req.headers.origin;
-  if (origin && allowedOrigins.has(origin)) {
+  if (origin && isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,OPTIONS");
@@ -80,7 +100,7 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+      if (isAllowedOrigin(origin)) return callback(null, true);
       return callback(new Error("Origin is not allowed by CORS."));
     },
     credentials: true,

@@ -28,3 +28,8 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      # The URL of this service itself — used by the CORS whitelist.
+      # Render also injects RENDER_EXTERNAL_URL automatically, but this
+      # explicit entry ensures it is set even before the first deploy resolves.
+      - key: CLIENT_URL
+        value: https://likeup-video-and-chating-platform.onrender.com

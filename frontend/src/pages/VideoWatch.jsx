@@ -1,7 +1,7 @@
 import { confirmAction, notify } from "../utils/feedback";
 import api from "../utils/api";
 import { databasePostToContent } from "../utils/postMapper";
-import { describeVideoError, detectAudioTrackPresence, getVideoPosterUrl, getPreferredMediaMuted, logVideoDiagnostics, pauseOtherVideos, savePreferredMediaMuted, safeMediaUrl, withMediaRetry } from "../utils/media";
+import { describeVideoError, detectAudioTrackPresence, getPlayableVideoUrl, getVideoPosterUrl, getPreferredMediaMuted, logVideoDiagnostics, pauseOtherVideos, savePreferredMediaMuted, safeMediaUrl, withMediaRetry } from "../utils/media";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import VideoTimeline from "../components/VideoTimeline";
