@@ -1,18 +1,31 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+
 import api from "../utils/api";
 import { resolveMediaUrl } from "../utils/media";
 
 const AuthContext = createContext(null);
+
 const GUEST_SESSION_KEY = "likeup_guest_profile";
 const GUEST_FLAG_KEY = "likeup_guest";
-let currentUserRequest;
+
+let currentUserRequest = null;
 
 function requestCurrentUser() {
   if (!currentUserRequest) {
-    currentUserRequest = api.get("/auth/me").finally(() => {
-      currentUserRequest = null;
-    });
+    currentUserRequest = api
+      .get("/auth/me")
+      .finally(() => {
+        currentUserRequest = null;
+      });
   }
+
   return currentUserRequest;
 }
 
@@ -21,9 +34,23 @@ export const useAuth = () => useContext(AuthContext);
 
 function readGuestSession() {
   try {
-    if (localStorage.getItem(GUEST_FLAG_KEY) !== "true") return null;
-    const guest = JSON.parse(sessionStorage.getItem(GUEST_SESSION_KEY) || "null");
-    return guest?.isGuest ? guest : { id: null, name: "Guest", username: "guest", profilePhoto: "", isGuest: true };
+    if (localStorage.getItem(GUEST_FLAG_KEY) !== "true") {
+      return null;
+    }
+
+    const guest = JSON.parse(
+      sessionStorage.getItem(GUEST_SESSION_KEY) || "null"
+    );
+
+    return guest?.isGuest
+      ? guest
+      : {
+          id: null,
+          name: "Guest",
+          username: "guest",
+          profilePhoto: "",
+          isGuest: true,
+        };
   } catch {
     return null;
   }
@@ -34,12 +61,33 @@ function clearLegacyAuth() {
     localStorage.removeItem("likeup_token");
     localStorage.removeItem("likeup_user");
   } catch {
-    // Authentication is verified by the server cookie, never by these legacy values.
+    // Server cookie authentication is used.
   }
 }
 
 function withResolvedProfilePhoto(user) {
-  return { ...user, profilePhoto: user?.profilePhoto ? resolveMediaUrl(user.profilePhoto) : "" };
+  return {
+    ...user,
+    profilePhoto: user?.profilePhoto
+      ? resolveMediaUrl(user.profilePhoto)
+      : "",
+  };
+}
+
+function saveAuthenticatedUser(user) {
+  try {
+    sessionStorage.removeItem(GUEST_SESSION_KEY);
+    localStorage.removeItem(GUEST_FLAG_KEY);
+  } catch {
+    // Optional storage cleanup.
+  }
+
+  clearLegacyAuth();
+
+  return {
+    ...withResolvedProfilePhoto(user),
+    isGuest: false,
+  };
 }
 
 export function AuthProvider({ children }) {
@@ -48,70 +96,126 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [loginPrompt, setLoginPrompt] = useState(null);
 
-  const openLoginModal = useCallback((reason = "Sign in to continue", redirectTo = "") => {
-    setLoginPrompt({ reason, redirectTo: redirectTo || `${window.location.pathname}${window.location.search}` });
-  }, []);
-  const closeLoginModal = useCallback(() => setLoginPrompt(null), []);
+  const openLoginModal = useCallback(
+    (reason = "Sign in to continue", redirectTo = "") => {
+      setLoginPrompt({
+        reason,
+        redirectTo:
+          redirectTo ||
+          `${window.location.pathname}${window.location.search}`,
+      });
+    },
+    []
+  );
 
+  const closeLoginModal = useCallback(() => {
+    setLoginPrompt(null);
+  }, []);
+
+  // Authentication required event
   useEffect(() => {
     const handleAuthRequired = (event) => {
       setUser(null);
-      openLoginModal(event.detail?.reason || "Your session expired. Please sign in again.", event.detail?.redirectTo);
+
+      openLoginModal(
+        event.detail?.reason ||
+          "Your session expired. Please sign in again.",
+        event.detail?.redirectTo
+      );
     };
-    window.addEventListener("likeup-auth-required", handleAuthRequired);
-    return () => window.removeEventListener("likeup-auth-required", handleAuthRequired);
+
+    window.addEventListener(
+      "likeup-auth-required",
+      handleAuthRequired
+    );
+
+    return () => {
+      window.removeEventListener(
+        "likeup-auth-required",
+        handleAuthRequired
+      );
+    };
   }, [openLoginModal]);
 
-  const refreshUser = useCallback(async () => {
-    clearLegacyAuth();
-    try {
-      const response = await requestCurrentUser();
-      const currentUser = response.data?.user;
-      if (!currentUser?.id) throw new Error("The server returned an invalid session.");
-      setUser({ ...withResolvedProfilePhoto(currentUser), isGuest: false });
-      try { sessionStorage.removeItem(GUEST_SESSION_KEY); localStorage.removeItem(GUEST_FLAG_KEY); } catch { /* optional guest state */ }
-      return currentUser;
-    } catch (error) {
-      setUser(readGuestSession());
-      throw error;
-    }
-  }, []);
-
+  // Verify current session
   useEffect(() => {
     let active = true;
+
     const guest = readGuestSession();
+
     clearLegacyAuth();
+
     requestCurrentUser()
       .then(({ data }) => {
-        if (active) {
-          setUser({ ...withResolvedProfilePhoto(data.user), isGuest: false });
-          try { sessionStorage.removeItem(GUEST_SESSION_KEY); localStorage.removeItem(GUEST_FLAG_KEY); } catch { /* optional guest state */ }
+        if (!active) return;
+
+        if (!data?.user?.id) {
+          setUser(guest);
+          return;
         }
+
+        setUser(saveAuthenticatedUser(data.user));
       })
       .catch((error) => {
         if (!active) return;
-        if (error.response?.status === 401) setUser(guest);
-        else if (!guest) setUser(null);
+
+        if (error.response?.status === 401) {
+          setUser(guest);
+        } else {
+          // If network/server temporarily fails,
+          // don't force the user to logout immediately.
+          setUser((current) => current || guest);
+        }
       })
-      .finally(() => { if (active) setIsLoading(false); });
-    return () => { active = false; };
+      .finally(() => {
+        if (active) {
+          setIsLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const login = useCallback(async (identifier, password, rememberMe = true) => {
-    setLoading(true);
-    try {
-      const response = await api.post("/auth/login", { identifier, password, rememberMe });
-      const authenticatedUser = { ...withResolvedProfilePhoto(response.data.user), isGuest: false };
-      setUser(authenticatedUser);
-      try { sessionStorage.removeItem(GUEST_SESSION_KEY); localStorage.removeItem(GUEST_FLAG_KEY); } catch { /* optional guest state */ }
-      return authenticatedUser;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  // Login
+  const login = useCallback(
+    async (identifier, password, rememberMe = true) => {
+      setLoading(true);
 
+      try {
+        const response = await api.post("/auth/login", {
+          identifier,
+          password,
+          rememberMe,
+        });
+
+        if (!response.data?.user) {
+          throw new Error("Login response did not contain user data.");
+        }
+
+        const authenticatedUser = saveAuthenticatedUser(
+          response.data.user
+        );
+
+        setUser(authenticatedUser);
+        setLoginPrompt(null);
+
+        return authenticatedUser;
+      } catch (error) {
+        setUser(null);
+        throw error;
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  // Register
   const register = useCallback(async (details) => {
     setLoading(true);
+
     try {
       const response = await api.post("/auth/register", {
         name: details.name,
@@ -121,31 +225,56 @@ export function AuthProvider({ children }) {
         password: details.password,
         profilePhoto: details.profilePhoto || "",
       });
-      const authenticatedUser = { ...withResolvedProfilePhoto(response.data.user), isGuest: false };
+
+      if (!response.data?.user) {
+        throw new Error("Registration response did not contain user data.");
+      }
+
+      const authenticatedUser = saveAuthenticatedUser(
+        response.data.user
+      );
+
       setUser(authenticatedUser);
-      try { sessionStorage.removeItem(GUEST_SESSION_KEY); localStorage.removeItem(GUEST_FLAG_KEY); } catch { /* optional guest state */ }
+      setLoginPrompt(null);
+
       return authenticatedUser;
     } finally {
       setLoading(false);
     }
   }, []);
 
+  // Logout
   const logout = useCallback(async () => {
     setLoading(true);
+
     let requestError;
+
     try {
-      if (user && !user.isGuest) await api.post("/auth/logout");
+      if (user && !user.isGuest) {
+        await api.post("/auth/logout");
+      }
     } catch (error) {
       requestError = error;
     } finally {
-      try { sessionStorage.removeItem(GUEST_SESSION_KEY); localStorage.removeItem(GUEST_FLAG_KEY); } catch { /* optional guest state */ }
+      try {
+        sessionStorage.removeItem(GUEST_SESSION_KEY);
+        localStorage.removeItem(GUEST_FLAG_KEY);
+      } catch {
+        // Optional storage cleanup.
+      }
+
       clearLegacyAuth();
       setUser(null);
+      setLoginPrompt(null);
       setLoading(false);
     }
-    if (requestError) throw requestError;
+
+    if (requestError) {
+      throw requestError;
+    }
   }, [user]);
 
+  // Guest mode
   const continueAsGuest = useCallback(() => {
     const guest = {
       id: null,
@@ -155,36 +284,114 @@ export function AuthProvider({ children }) {
       profilePhoto: "",
       isGuest: true,
     };
+
     clearLegacyAuth();
-    try { localStorage.setItem(GUEST_FLAG_KEY, "true"); sessionStorage.setItem(GUEST_SESSION_KEY, JSON.stringify(guest)); } catch { /* in-memory access still works */ }
+
+    try {
+      localStorage.setItem(GUEST_FLAG_KEY, "true");
+
+      sessionStorage.setItem(
+        GUEST_SESSION_KEY,
+        JSON.stringify(guest)
+      );
+    } catch {
+      // In-memory guest session is still usable.
+    }
+
     setUser(guest);
+    setLoginPrompt(null);
+
     return guest;
   }, []);
 
+  // Update profile
   const updateProfile = useCallback(async (updates) => {
     const response = await api.patch("/auth/me", updates);
-    setUser((current) => ({ ...current, ...response.data.user, isGuest: false }));
+
+    if (!response.data?.user) {
+      throw new Error("Profile update response is invalid.");
+    }
+
+    setUser((current) => ({
+      ...current,
+      ...withResolvedProfilePhoto(response.data.user),
+      isGuest: false,
+    }));
+
     return response.data.user;
   }, []);
 
-  const isGuest = Boolean(user?.isGuest);
-  const isAuthenticated = Boolean(user?.id && !isGuest);
-  const value = useMemo(() => ({
-    user,
-    isAuthenticated,
-    isLoading,
-    loading,
-    isGuest,
-    openLoginModal,
-    closeLoginModal,
-    loginPrompt,
-    register,
-    login,
-    logout,
-    continueAsGuest,
-    refreshUser,
-    updateProfile,
-  }), [user, isAuthenticated, isLoading, loading, isGuest, openLoginModal, closeLoginModal, loginPrompt, register, login, logout, continueAsGuest, refreshUser, updateProfile]);
+  // Refresh current user
+  const refreshUser = useCallback(async () => {
+    clearLegacyAuth();
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+    try {
+      const response = await requestCurrentUser();
+
+      if (!response.data?.user?.id) {
+        throw new Error("Invalid session response.");
+      }
+
+      const authenticatedUser = saveAuthenticatedUser(
+        response.data.user
+      );
+
+      setUser(authenticatedUser);
+
+      return authenticatedUser;
+    } catch (error) {
+      if (error.response?.status === 401) {
+        setUser(readGuestSession());
+      }
+
+      throw error;
+    }
+  }, []);
+
+  const isGuest = Boolean(user?.isGuest);
+
+  const isAuthenticated = Boolean(
+    user?.id && !isGuest
+  );
+
+  const value = useMemo(
+    () => ({
+      user,
+      isAuthenticated,
+      isLoading,
+      loading,
+      isGuest,
+      openLoginModal,
+      closeLoginModal,
+      loginPrompt,
+      register,
+      login,
+      logout,
+      continueAsGuest,
+      refreshUser,
+      updateProfile,
+    }),
+    [
+      user,
+      isAuthenticated,
+      isLoading,
+      loading,
+      isGuest,
+      openLoginModal,
+      closeLoginModal,
+      loginPrompt,
+      register,
+      login,
+      logout,
+      continueAsGuest,
+      refreshUser,
+      updateProfile,
+    ]
+  );
+
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+    </AuthContext.Provider>
+  );
 }
