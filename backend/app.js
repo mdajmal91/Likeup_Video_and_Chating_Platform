@@ -34,41 +34,44 @@ app.use((req, res, next) => {
     const durationMs =
       Number(process.hrtime.bigint() - startedAt) / 1e6;
 
-    console.info(JSON.stringify({
-      level: "info",
-      event: "http_request",
-      requestId: req.id,
-      method: req.method,
-      path: req.path,
-      status: res.statusCode,
-      durationMs: Math.round(durationMs * 100) / 100,
-    }));
+    console.info(
+      JSON.stringify({
+        level: "info",
+        event: "http_request",
+        requestId: req.id,
+        method: req.method,
+        path: req.path,
+        status: res.statusCode,
+        durationMs: Math.round(durationMs * 100) / 100,
+      })
+    );
   });
 
   next();
 });
 
-// Frontend build path
-const frontendDist = path.resolve(__dirname, "../frontend/dist");
-const frontendIndex = path.join(frontendDist, "index.html");
-
+// Upload directory
 const uploadDirectory = process.env.UPLOAD_DIR
   ? path.resolve(process.env.UPLOAD_DIR)
   : path.join(__dirname, "uploads");
 
 fs.mkdirSync(uploadDirectory, { recursive: true });
 
-// CORS
-const allowedOrigins = new Set([
-  "http://localhost:5001",
-  "http://localhost:5173",
-  "http://127.0.0.1:5001",
-  "http://127.0.0.1:5173",
-  ...(process.env.CLIENT_URLS || "").split(","),
-  process.env.CLIENT_URL || "",
-  process.env.RENDER_EXTERNAL_URL || "",
-  "https://likeup-video-and-chating-platform.onrender.com",
-].map((origin) => origin.trim()).filter(Boolean));
+// CORS configuration
+const allowedOrigins = new Set(
+  [
+    "http://localhost:5001",
+    "http://localhost:5173",
+    "http://127.0.0.1:5001",
+    "http://127.0.0.1:5173",
+    ...(process.env.CLIENT_URLS || "").split(","),
+    process.env.CLIENT_URL || "",
+    process.env.RENDER_EXTERNAL_URL || "",
+    "https://likeup-video-and-chating-platform.onrender.com",
+  ]
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
 
 const clientUrlPattern = process.env.CLIENT_URL_PATTERN
   ? new RegExp(process.env.CLIENT_URL_PATTERN)
@@ -76,9 +79,10 @@ const clientUrlPattern = process.env.CLIENT_URL_PATTERN
 
 function isAllowedOrigin(origin) {
   if (!origin) return true;
+
   if (allowedOrigins.has(origin)) return true;
 
-  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(origin))
+  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin))
     return true;
 
   if (clientUrlPattern && clientUrlPattern.test(origin))
@@ -87,38 +91,7 @@ function isAllowedOrigin(origin) {
   return false;
 }
 
-// Health route
-app.use("/api/health", (req, res, next) => {
-  const origin = req.headers.origin;
-
-  if (origin && isAllowedOrigin(origin)) {
-    res.setHeader("Access-Control-Allow-Origin", origin);
-    res.setHeader("Access-Control-Allow-Credentials", "true");
-    res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Accept, Authorization, Content-Type, Range"
-    );
-    res.setHeader(
-      "Access-Control-Expose-Headers",
-      "Accept-Ranges, Content-Range, Content-Length, Content-Type"
-    );
-    res.vary("Origin");
-  }
-
-  if (req.method === "OPTIONS")
-    return res.sendStatus(204);
-
-  return healthRoutes(req, res, next);
-});
-
-// Middleware
-app.use(
-  helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" },
-  })
-);
-
+// CORS
 app.use(
   cors({
     origin(origin, callback) {
@@ -128,7 +101,12 @@ app.use(
       return callback(new Error("Origin is not allowed by CORS."));
     },
     credentials: true,
-    allowedHeaders: ["Accept", "Authorization", "Content-Type", "Range"],
+    allowedHeaders: [
+      "Accept",
+      "Authorization",
+      "Content-Type",
+      "Range",
+    ],
     exposedHeaders: [
       "Accept-Ranges",
       "Content-Range",
@@ -138,9 +116,33 @@ app.use(
   })
 );
 
+// Security
+app.use(
+  helmet({
+    crossOriginResourcePolicy: {
+      policy: "cross-origin",
+    },
+  })
+);
+
+// Body parsers
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
+
+// Health
+app.use("/api/health", healthRoutes);
+app.get("/api/ready", readyHandler);
+
+// Backend root route
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "LikeUp Backend is running",
+    frontend: "Deployed separately",
+    health: "/api/health",
+  });
+});
 
 // Uploads
 app.use(
@@ -149,14 +151,16 @@ app.use(
     maxAge: "1d",
     setHeaders(res) {
       res.setHeader("Accept-Ranges", "bytes");
-      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader(
+        "Cross-Origin-Resource-Policy",
+        "cross-origin"
+      );
     },
   })
 );
 
 // API routes
 app.use("/api/auth", authRoutes);
-app.get("/api/ready", readyHandler);
 app.use("/api/posts", postRoutes);
 app.use("/api", mediaRoutes);
 app.use("/api/uploads", uploadRoutes);
@@ -175,54 +179,30 @@ app.use("/api", (req, res) => {
   });
 });
 
-// Frontend serving
-if (fs.existsSync(frontendIndex)) {
-  console.log("Frontend build found:", frontendIndex);
+// Error handler
+app.use((err, req, res, next) => {
+  if (res.headersSent)
+    return next(err);
 
-  app.use(
-    express.static(frontendDist, {
-      index: false,
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event: "http_error",
+      requestId: req.id,
+      method: req.method,
+      path: req.path,
+      status: err.status || (
+        err.code === "LIMIT_FILE_SIZE" ? 413 : 500
+      ),
+      error: err.name || "Error",
+      message: err.message || "Request failed",
     })
   );
 
-  app.get("/", (req, res) => {
-    res.sendFile(frontendIndex);
-  });
-
-  // React Router fallback
-  app.get("/{*splat}", (req, res, next) => {
-    if (!req.accepts("html"))
-      return next();
-
-    res.sendFile(frontendIndex, (error) => {
-      if (error) next(error);
-    });
-  });
-} else {
-  console.error("Frontend build not found:", frontendIndex);
-
-  app.get("/", (req, res) => {
-    res.status(503).send(
-      "Frontend build missing. Frontend must be built before starting backend."
-    );
-  });
-}
-
-// Error handler
-app.use((err, req, res, next) => {
-  console.error(JSON.stringify({
-    level: "error",
-    event: "http_error",
-    requestId: req.id,
-    method: req.method,
-    path: req.path,
-    status: err.status || (err.code === "LIMIT_FILE_SIZE" ? 413 : 500),
-    error: err.name || "Error",
-    message: err.message || "Request failed",
-  }));
-
   res.status(
-    err.status || (err.code === "LIMIT_FILE_SIZE" ? 413 : 500)
+    err.status || (
+      err.code === "LIMIT_FILE_SIZE" ? 413 : 500
+    )
   ).json({
     success: false,
     requestId: req.id,
