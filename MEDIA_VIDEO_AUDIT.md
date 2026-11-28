@@ -1,0 +1,53 @@
+# LIKEUP media, upload and live audit
+
+Audit date: 2026-11-17. This is source inspection plus local code verification; it is not a real upload against the configured R2 bucket or a LiveKit broadcast.
+
+## Findings
+
+- There is one active R2 multipart implementation in `backend/controllers/uploadController.js`, mounted at `/api/uploads`. It has authenticated create, sign-part, complete, publish and abort routes, MongoDB ownership checks, idempotency/resume support, part listing, size validation, and expired-session cleanup. A duplicate legacy multipart implementation was not found in the active routes.
+- The browser upload currently transfers parts sequentially and retries a failed part up to three times. It saves the upload ID and request idempotency key in localStorage; on restart, the create endpoint lists R2 parts and the browser resumes the missing ones. It does not have configurable concurrency, an explicit pause control was supported by aborting the current transfer and resume, and a browser-status endpoint was missing before this change.
+- Completion compared browser ETags (quotes removed by XHR code) to R2 `ListParts` ETags using exact string equality. Quoted and unquoted forms can differ despite identifying the same part; this is a concrete completion failure cause. Comparison now normalizes quotes and completion uses the canonical ETag returned by R2.
+- The configured limits are read centrally. Source defaults are 10 GiB video, 10 GiB reels, and 64 MiB R2 parts; `.env.example` contains `MAX_UPLOAD_CHUNK_MB=10`, which overrides the 64 MiB fallback and is still above the S3 5 MiB minimum. The real `.env` and account plan were not inspected or emitted. A 15 GB cap is therefore not established by this audit; the effective application policy and provider/account capacity must both allow it.
+- Active input allowlist is MP4, M4V, MOV, WEBM and MKV. Upload checks extension/MIME consistency and then verifies a small file signature in R2. The preview error is consistent with browser codec/container decoder support: the Create preview uses a browser object URL, and the project has no FFmpeg/FFprobe processing dependency or worker. A valid uploaded file that the browser cannot decode will not gain browser compatibility through the present pipeline.
+- The Reel client and publish endpoint rejected non-portrait sources. Those checks are removed: landscape, square and portrait files can now be uploaded as reels without changing their source pixels. The Reel player uses its existing display layout.
+- Audio metadata is not inspected during multipart upload: completion only accepts dimensions and duration from the browser, and publish saves `hasAudio: null` and an empty audio codec. A maintenance script can use a locally installed FFprobe to inspect existing videos, but it is not part of the upload pipeline and there is no server-side transcode. Missing audio in a particular source cannot be diagnosed without probing that file; a silent audio track must also be distinguished from a missing audio stream.
+- Video delivery uses the stored URL and has an authenticated range proxy for public video posts. Private playback is not included in that proxy's query (it filters to public media), so private-media playback needs a dedicated authorization design before it is advertised.
+- No LiveKit provider SDK, live session model, live routes, or live UI integration exists in the active source. No LiveKit credentials are required for the existing upload feature. Live streaming is not implemented and is not claimed as working.
+- No BullMQ, Redis, FFmpeg or FFprobe dependency/configuration was found. Transcoding, worker processing states, generated rendition playback, and processing retries are not implemented. Adding those requires provisioned processing infrastructure and a deployment plan; an API request should not run FFmpeg on large sources.
+
+## Changes in this audit pass
+
+- Multipart completion now compares ETags in a quote-insensitive form and submits the canonical R2 ETag.
+- Added authenticated `GET /api/uploads/multipart/:uploadId/status`, returning only the caller's session and completed part list.
+- Removed portrait-only Reel upload/publish restrictions and updated the Create page copy to accept landscape and square sources.
+- Added a unit test for ETag normalization.
+
+## Configuration and verification limits
+
+The required R2 environment names are `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, and `R2_PUBLIC_BASE_URL`; the secret key remains backend-only. Configure `MAX_VIDEO_SIZE_GB`, `MAX_REEL_SIZE_GB`, `MAX_UPLOAD_CHUNK_MB` (or `R2_PART_SIZE_BYTES`), `MAX_IMAGE_SIZE_MB`, and `MAX_UPLOAD_CONCURRENCY` only when the code supports each setting. Current code has no concurrency setting, and its default part size is 64 MiB. The public endpoint `/api/uploads/limits` reports the effective application limits only when the R2 configuration can be read.
+
+LiveKit would require backend-only `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET`, plus server-side token creation and room lifecycle routes. These are not currently consumed by the application. Do not place the API secret in a `VITE_` variable.
+
+No real bucket credentials, provider upload, transcoding run, or live-room test was performed. Do not infer a working 15 GB provider limit, audio repair, browser support for every accepted container, or live streaming from source inspection.
+
+## Final R2/audio repair continuation (2026-11-18)
+
+- Read only the non-secret R2 upload settings from `backend/.env`: `R2_PART_SIZE_BYTES=67108864` (64 MiB) and `R2_MAX_VIDEO_SIZE_BYTES=15000000000` (15,000,000,000 bytes). The R2 account/access/bucket/public URL fields are populated, but their values were not printed; environment presence does not prove credentials, bucket permissions, or object access are valid. `MAX_UPLOAD_CONCURRENCY` is unset and the new code defaults it to 3. The existing `.env` was not rewritten.
+- Added `UPLOAD_PART_SIZE_MB` as the preferred config variable, kept both existing part-size aliases, changed the code fallback to 128 MiB, and added concurrency validation (1–10). The sample `.env.example` now shows 128 MiB parts, concurrency 3, and 15 GB policy examples. The active `.env` still intentionally configures 64 MiB parts.
+- The Create page now uses the server concurrency setting, uploads distinct Blob slices in parallel, retries individual parts with exponential backoff/jitter and fresh presigned URLs, sorts all part ETags before completion, and reports part/retry progress. It retains pause/resume/cancel behavior and resume discovery from R2.
+- Added AVI, 3GP, MPG and MPEG type/signature validation alongside the prior formats. This permits upload and source preservation; it does not make those formats browser-playable because FFmpeg processing is still absent.
+- Create failures now return safe operation, provider code, HTTP status, request ID, credential-variable presence, R2 endpoint/bucket-reached state and upload-session state. Server startup logs only safe effective limits/configuration presence and does not probe R2 or print secrets. Added a Cloudflare Dashboard CORS guide in `backend/R2_CORS_SETUP.md`.
+- No supported video file was found in the project workspace, and `ffprobe` is not installed/on PATH. The supplied command contains the literal placeholder `YOUR_VIDEO.mp4`, so no source audio stream could be inspected. No real audio repair or audible playback test was possible.
+- Added `npm run diagnose:r2`, a read-only `HeadBucket` and `GetBucketCors` check that reports only booleans and safe provider code/status/request ID. It confirmed configuration variables load, but the sandbox network attempt returned `EACCES`; the permitted read-only retry outside the sandbox failed during connection setup with `EPROTO`, without an HTTP status or R2 request ID. Bucket access and CORS therefore remain unverified.
+- Cloudflare's official R2 docs confirm multipart uploads support up to 5 TiB/10,000 parts, 5 MiB–5 GiB part sizes, uniform non-final parts, and retrying only failed parts; they also require bucket CORS for browser presigned URLs and `ETag` exposure for JavaScript. See [R2 multipart limits](https://developers.cloudflare.com/r2/objects/upload-objects/) and [R2 CORS](https://developers.cloudflare.com/r2/buckets/cors/).
+- The exact historical failure phase remains unknown because no captured request/provider response was available. The Create endpoint now returns the safe diagnostic fields needed to distinguish R2 create failure, database session failure, and provider/network response on the next attempt.
+
+## Cloudinary upload and public playback repair (2026-11-19)
+
+- Added authenticated upload-session creation and server-side signing for direct browser-to-Cloudinary chunked video/reel uploads. The browser sends 20 MiB chunks by default, reports progress, retries failed chunks, and submits the final provider response for server signature/size/owner verification before MongoDB creates a post. The API secret remains in `backend/.env` only.
+- `STORAGE_DRIVER=auto` now prefers Cloudinary when all three Cloudinary credentials are present; explicit `cloudinary`, `r2`, and `local` choices remain available. Image uploads use Cloudinary image resource type; videos use video resource type without upload transformations that alter their source audio or quality.
+- Added idempotent Cloudinary post persistence keyed by upload-session ID and expiry cleanup for abandoned Cloudinary assets. Cloudinary public IDs, secure URLs, dimensions, format, bytes, duration, and detectable audio metadata are stored with the existing media fields.
+- Public post/video/reel feeds now return media URLs to guests, public reel/video playback routes are available without login, and the single-post API checks private/follower visibility before returning media. Interactions remain authenticated.
+- Removed the inactive legacy Cloudinary helper that used `resource_type: auto` and a square image transformation for every file.
+- Verification: Cloudinary's read-only API ping authenticated successfully; MongoDB's read-only connection and ping succeeded; backend tests passed 19/19; frontend ESLint and production build passed. The build retains the existing large JavaScript bundle warning.
+- No media file was uploaded during verification. Cloudinary account upload quota, browser-to-Cloudinary CORS behavior from the deployed origin, chunk retry/resume against an actual media file, playback with audio, and visibility enforcement for direct asset URLs still require a real browser upload test. Cloudinary's plan/account limit applies in addition to the application's configured upload cap.

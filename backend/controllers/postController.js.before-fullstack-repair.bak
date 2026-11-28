@@ -1,0 +1,440 @@
+import cloudinary from "../config/cloudinary.js";
+import Post from "../models/Post.js";
+import User from "../models/User.js";
+import mongoose from "mongoose";
+import { Readable } from "stream";
+
+function uploadBuffer(file, resourceType, folder) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder, resource_type: resourceType, ...(resourceType === "video" ? {} : { transformation: [{ quality: "auto", fetch_format: "auto" }] }) },
+      (error, result) => error ? reject(error) : resolve(result)
+    );
+    Readable.from(file.buffer).pipe(stream);
+  });
+}
+
+export const createPost = async (req, res) => {
+  const uploaded = [];
+  try {
+    const { caption, postType, hashtags } = req.body;
+
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    const files = req.files?.files || [];
+    const thumbnailFile = req.files?.thumbnail?.[0];
+    const coverFile = req.files?.cover?.[0];
+    const submittedFiles = [...files, thumbnailFile, coverFile].filter(Boolean);
+    if (submittedFiles.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024) {
+      return res.status(413).json({ success: false, message: "All selected media must total no more than 50 MB." });
+    }
+    const requestedType = ["post", "video", "reel"].includes(postType) ? postType : "post";
+    if (requestedType !== "post" && files.length !== 1) {
+      return res.status(400).json({ success: false, message: "Videos and reels require exactly one video file." });
+    }
+    if (requestedType === "post" && files.some((file) => !file.mimetype.startsWith("image/"))) {
+      return res.status(415).json({ success: false, message: "Photo posts can only contain images." });
+    }
+    if (requestedType !== "post" && !files[0]?.mimetype.startsWith("video/")) {
+      return res.status(415).json({ success: false, message: "Video and reel uploads require a video file." });
+    }
+
+    const media = [];
+    for (const file of files) {
+      const resourceType = file.mimetype.startsWith("video/") ? "video" : "image";
+      const result = await uploadBuffer(file, resourceType, `likeup/${requestedType}s`);
+      uploaded.push({ publicId: result.public_id, resourceType });
+      media.push({
+        url: result.secure_url, publicId: result.public_id, resourceType: result.resource_type,
+        format: result.format, bytes: result.bytes, width: result.width, height: result.height,
+        duration: result.duration, thumbnailUrl: result.thumbnail_url || "",
+      });
+    }
+    let thumbnailUrl = "";
+    if (thumbnailFile || coverFile) {
+      const file = thumbnailFile || coverFile;
+      const result = await uploadBuffer(file, "image", `likeup/${requestedType}s/covers`);
+      uploaded.push({ publicId: result.public_id, resourceType: "image" });
+      thumbnailUrl = result.secure_url;
+    }
+
+    const tagArray =
+      hashtags && typeof hashtags === "string"
+        ? hashtags
+            .trim()
+            .split(/\s+/)
+            .filter((tag) => tag.startsWith("#"))
+            .map((tag) => tag.replace("#", "").toLowerCase())
+        : [];
+
+    const postData = {
+      author: req.user._id,
+      caption: caption || "",
+      postType: requestedType === "post"
+        ? (media.length > 1 ? "mixed" : media.length ? "image" : "text")
+        : requestedType,
+      media,
+      title: req.body.title || "",
+      category: req.body.category || "Entertainment",
+      location: req.body.location || "",
+      musicName: req.body.musicName || "",
+      thumbnailUrl,
+      hashtags: tagArray,
+      visibility: req.body.visibility || "public",
+    };
+
+    const post = await Post.create(postData);
+    await post.populate("author", "name username profilePhoto");
+
+    res.status(201).json({
+      success: true,
+      data: post,
+    });
+  } catch (error) {
+    await Promise.all(uploaded.map(({ publicId, resourceType }) =>
+      cloudinary.uploader.destroy(publicId, { resource_type: resourceType }).catch(() => {})
+    ));
+    console.error("Create post error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to create post",
+    });
+  }
+};
+
+export const likePost = async (req, res) => {
+  try {
+    const postId = req.params.id;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findById(postId);
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    if (post.likedBy && post.likedBy.includes(req.user._id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Already liked",
+      });
+    }
+
+    if (!post.likedBy) {
+      post.likedBy = [];
+    }
+    post.likedBy.push(req.user._id);
+    post.likes = post.likedBy.length;
+
+    await post.save();
+
+    res.json({
+      success: true,
+      data: {
+        likes: post.likes,
+        liked: true,
+      },
+    });
+  } catch (error) {
+    console.error("Like post error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to like post",
+    });
+  }
+};
+export const deletePost = async (req, res) => {
+  try {
+    const postId = req.params.id;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findById(postId);
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    if (post.author.toString() !== req.user._id.toString()) {
+      return res.status(403).json({
+        success: false,
+        message: "Not authorized to delete this post",
+      });
+    }
+
+    if (post.media && post.media.length > 0) {
+      for (const media of post.media) {
+        try {
+          await cloudinary.uploader.destroy(media.publicId, {
+            resource_type: media.resourceType,
+          });
+        } catch (cloudError) {
+          console.error("Cloudinary delete error:", cloudError);
+        }
+      }
+    }
+
+    await Post.findByIdAndDelete(postId);
+
+    res.json({
+      success: true,
+      data: {},
+      message: "Post deleted successfully",
+    });
+  } catch (error) {
+    console.error("Delete post error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to delete post",
+    });
+  }
+};
+export const getComments = async (req, res) => {
+  try {
+    const postId = req.params.id;
+    const page = parseInt(req.query.page) > 0 ? parseInt(req.query.page) : 1;
+    const limit = parseInt(req.query.limit) > 0 ? parseInt(req.query.limit) : 10;
+    const skip = (page - 1) * limit;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findById(postId);
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    const comments = post.comments
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .skip(skip)
+      .limit(limit)
+      .populate("user", "name username profilePhoto");
+
+    const total = post.comments.length;
+
+    res.json({
+      success: true,
+      data: comments,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error("Get comments error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to fetch comments",
+    });
+  }
+};
+export const addComment = async (req, res) => {
+  try {
+    const postId = req.params.id;
+    const { text } = req.body;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    if (!text || text.trim().length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Comment text is required",
+      });
+    }
+
+    if (text.trim().length > 200) {
+      return res.status(400).json({
+        success: false,
+        message: "Comment must be less than 200 characters",
+      });
+    }
+
+    const post = await Post.findById(postId);
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    if (!post.comments) {
+      post.comments = [];
+    }
+
+    post.comments.push({
+      user: req.user._id,
+      text: text.trim(),
+    });
+
+    await post.save();
+
+    await post.populate("comments.user", "name username profilePhoto");
+
+    res.status(201).json({
+      success: true,
+      data: {
+        comments: post.comments[post.comments.length - 1],
+      },
+    });
+  } catch (error) {
+    console.error("Add comment error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to add comment",
+    });
+  }
+};
+export const unlikePost = async (req, res) => {
+  try {
+    const postId = req.params.id;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findById(postId);
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    if (!post.likedBy || !post.likedBy.includes(req.user._id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Not liked yet",
+      });
+    }
+
+    post.likedBy = post.likedBy.filter(
+      (id) => id.toString() !== req.user._id.toString()
+    );
+    post.likes = post.likedBy.length;
+
+    await post.save();
+
+    res.json({
+      success: true,
+      data: {
+        likes: post.likes,
+        liked: false,
+      },
+    });
+  } catch (error) {
+    console.error("Unlike post error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to unlike post",
+    });
+  }
+};
+export const getSinglePost = async (req, res) => {
+  try {
+    const postId = req.params.id;
+
+    if (!mongoose.isValidObjectId(postId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid post ID",
+      });
+    }
+
+    const post = await Post.findById(postId)
+      .populate("author", "name username profilePhoto")
+      .lean();
+
+    if (!post) {
+      return res.status(404).json({
+        success: false,
+        message: "Post not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      data: post,
+    });
+  } catch (error) {
+    console.error("Get single post error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to fetch post",
+    });
+  }
+};
+export const getFeed = async (req, res) => {
+  try {
+    const page = parseInt(req.query.page) > 0 ? parseInt(req.query.page) : 1;
+    const limit = parseInt(req.query.limit) > 0 ? parseInt(req.query.limit) : 10;
+    const skip = (page - 1) * limit;
+
+    const posts = await Post.find({ visibility: "public" })
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate("author", "name username profilePhoto")
+      .lean();
+
+    const total = await Post.countDocuments({ visibility: "public" });
+
+    res.json({
+      success: true,
+      data: posts,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error("Get feed error:", error);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to fetch feed",
+    });
+  }
+};

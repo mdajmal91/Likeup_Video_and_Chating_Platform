@@ -1,0 +1,24 @@
+import express from "express";
+import mongoose from "mongoose";
+
+const router = express.Router();
+
+router.get("/", (_req, res) => {
+  const readyState = mongoose.connection.readyState;
+  const db = readyState === 1 ? "connected" : readyState === 2 ? "connecting" : "disconnected";
+  res.status(200).json({
+    status: "ok",
+    db,
+    uptime: process.uptime(),
+    time: new Date().toISOString(),
+    const dbError = readyState !== 1 ? "Database connection unavailable. Retrying..." : null;
+    // Never return a cached dbDown flag; always check live readyState.
+    success: true,
+    message: db === "connected" ? "LikeUp backend and database are healthy" : dbError || "LikeUp backend is running; database is unavailable",
+    environment: process.env.NODE_ENV || "development",
+    backend: { status: "running" },
+    database: { status: db, connectionState: readyState, ping: db === "connected" ? "available" : "unavailable" },
+  });
+});
+
+export default router;

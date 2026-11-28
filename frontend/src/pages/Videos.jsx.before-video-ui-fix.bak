@@ -1,0 +1,352 @@
+import { notify } from "../utils/feedback";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { BookmarkPlus, Clapperboard, Play, Search, TrendingUp, Sparkles, LayoutGrid, List } from "lucide-react";
+import VideoCard from "../components/VideoCard";
+
+const CATEGORIES = [
+  "Education",
+  "Entertainment",
+  "Technology",
+  "Gaming",
+  "Music",
+  "Sports",
+  "News",
+];
+
+function loadHistory(key) {
+  try {
+    const history = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(history) ? history : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadWatchLater(key) {
+  try {
+    const savedIds = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(savedIds) ? savedIds.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function Videos({ posts = [], user, onUpdatePost, onDeletePost }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchState, setSearchState] = useState(() => ({
+    locationSearch: location.search,
+    value: new URLSearchParams(location.search).get("search") || "",
+  }));
+  const search = searchState.locationSearch === location.search
+    ? searchState.value
+    : new URLSearchParams(location.search).get("search") || "";
+  const setSearch = (value) => setSearchState({ locationSearch: location.search, value });
+  const [category, setCategory] = useState("All");
+  const [sortState, setSortState] = useState(() => ({
+    locationSearch: location.search,
+    value: new URLSearchParams(location.search).get("sort") === "popular" ? "popular" : "latest",
+  }));
+  const sortBy = sortState.locationSearch === location.search
+    ? sortState.value
+    : new URLSearchParams(location.search).get("sort") === "popular" ? "popular" : "latest";
+  const setSortBy = (value) => setSortState({ locationSearch: location.search, value });
+  const [layout, setLayout] = useState("list");
+  const [isLoading, setIsLoading] = useState(true);
+  const [pagination, setPagination] = useState({ key: "", count: 8 });
+  const historyKey = `likeup_watch_history_${user?.id || "guest"}`;
+  const watchLaterKey = `likeup_watch_later_${user?.id || "guest"}`;
+  const history = useMemo(() => loadHistory(historyKey), [historyKey]);
+  const [watchLaterIds, setWatchLaterIds] = useState(() => loadWatchLater(watchLaterKey));
+  const [showWatchLater, setShowWatchLater] = useState(false);
+
+  const allVideos = useMemo(() => posts.filter((post) => {
+    const isVideo = post.type === "video"
+      || post.postType === "video"
+      || (!post.type && !post.postType && post.mediaType === "video");
+    const isVisible = post.visibility !== "private"
+      || (post.authorId || post.userId) === user?.id;
+    return isVideo && isVisible;
+  }), [posts, user?.id]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsLoading(false), 350);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const rankedVideos = useMemo(() => [...allVideos].sort((a, b) => {
+    const score = (video) => (Number(video.views) || 0)
+      + (Array.isArray(video.likedBy) ? video.likedBy.length : Number(video.likes) || 0) * 5;
+    return score(b) - score(a);
+  }), [allVideos]);
+
+  const videoPosts = useMemo(() => allVideos.filter((post) => {
+    const query = search.trim().toLowerCase();
+    const matchesSearch = [
+      post.title,
+      post.caption,
+      post.author,
+      post.authorUsername,
+      post.category,
+    ].some((value) => (value || "").toLowerCase().includes(query));
+    const matchesCategory = category === "All" || post.category === category;
+    const matchesWatchLater = !showWatchLater || watchLaterIds.includes(String(post.id));
+    return matchesSearch && matchesCategory && matchesWatchLater;
+  }).sort((a, b) => sortBy === "popular"
+    ? ((Number(b.views) || 0) + (Array.isArray(b.likedBy) ? b.likedBy.length : Number(b.likes) || 0) * 5)
+      - ((Number(a.views) || 0) + (Array.isArray(a.likedBy) ? a.likedBy.length : Number(a.likes) || 0) * 5)
+    : new Date(b.createdAt || b.time || 0).getTime() - new Date(a.createdAt || a.time || 0).getTime()),
+  [allVideos, search, category, showWatchLater, watchLaterIds, sortBy]);
+  const paginationKey = `${category}\u0000${search}\u0000${showWatchLater}\u0000${sortBy}`;
+  const visibleCount = pagination.key === paginationKey ? pagination.count : 8;
+  const visibleVideos = videoPosts.slice(0, visibleCount);
+
+  const historyVideos = history
+    .map((item) => posts.find((post) => String(post.id) === String(item.id)))
+    .filter((post) => post && (
+      post.type === "video"
+      || post.postType === "video"
+      || (!post.type && !post.postType && post.mediaType === "video")
+    ) && (post.visibility !== "private" || (post.authorId || post.userId) === user?.id))
+    .slice(0, 5);
+  const relatedCategory = category !== "All" ? category : videoPosts[0]?.category;
+  const relatedVideos = videoPosts
+    .filter((post) => post.category === relatedCategory)
+    .slice(0, 3);
+  const recommendedVideos = allVideos
+    .filter((video) => video.category === (category === "All" ? videoPosts[0]?.category : category))
+    .slice(0, 3);
+
+  function toggleWatchLater(videoId) {
+    const normalizedId = String(videoId);
+    const nextIds = watchLaterIds.includes(normalizedId)
+      ? watchLaterIds.filter((id) => id !== normalizedId)
+      : [...watchLaterIds, normalizedId];
+    try {
+      localStorage.setItem(watchLaterKey, JSON.stringify(nextIds));
+      setWatchLaterIds(nextIds);
+    } catch {
+      notify("Watch Later could not be saved in this browser.");
+    }
+  }
+
+  return (
+    <div className="page-section">
+      <p className="eyebrow">WATCH AND DISCOVER</p>
+      <h1>Likeup Videos</h1>
+      <p className="muted">Published videos from your community appear here.</p>
+      <Link to="/create?type=video" className="secondary-button">
+        <Clapperboard size={18} /> Create a Video
+      </Link>
+      <button
+        type="button"
+        className={`secondary-button videos-watch-later-toggle${showWatchLater ? " active" : ""}`}
+        onClick={() => setShowWatchLater((showing) => !showing)}
+      >
+        <BookmarkPlus size={18} />
+        {showWatchLater ? "Show All Videos" : `Watch Later (${watchLaterIds.length})`}
+      </button>
+
+      <div className="videos-discovery-grid">
+        <section className="watch-related videos-discovery-card">
+          <h2><TrendingUp size={18} /> Trending Videos</h2>
+          {rankedVideos.length ? rankedVideos.slice(0, 3).map((video, index) => (
+            <button
+              key={video.id}
+              type="button"
+              className="related-video"
+              onClick={() => navigate(`/watch/${video.id}`)}
+            >
+              <div className="related-thumbnail">
+                {video.thumbnailUrl
+                  ? <img src={video.thumbnailUrl} alt="" />
+                  : <video src={video.mediaUrl} preload="metadata" muted />}
+                <span>{index + 1}</span>
+              </div>
+              <div className="related-info">
+                <strong>{video.title || video.caption || "Likeup Video"}</strong>
+                <small>{video.author || "Likeup User"} · {(Number(video.views) || 0).toLocaleString()} views</small>
+              </div>
+            </button>
+          )) : <p className="watch-empty-note">Trending videos will appear here after uploads.</p>}
+        </section>
+
+        <section className="watch-related videos-discovery-card">
+          <h2><Sparkles size={18} /> Recommended Videos</h2>
+          {recommendedVideos.length ? recommendedVideos.map((video) => (
+            <button
+              key={video.id}
+              type="button"
+              className="related-video"
+              onClick={() => navigate(`/watch/${video.id}`)}
+            >
+              <div className="related-thumbnail">
+                {video.thumbnailUrl
+                  ? <img src={video.thumbnailUrl} alt="" />
+                  : <video src={video.mediaUrl} preload="metadata" muted />}
+                <span><Play size={16} fill="white" /></span>
+              </div>
+              <div className="related-info">
+                <strong>{video.title || video.caption || "Likeup Video"}</strong>
+                <small>{video.author || "Likeup User"} · {video.category || "Video"}</small>
+              </div>
+            </button>
+          )) : <p className="watch-empty-note">Videos for your selected category will be recommended here.</p>}
+        </section>
+
+        <section className="watch-related videos-discovery-card">
+          <h2>Watch History</h2>
+          {historyVideos.length ? historyVideos.map((video) => (
+            <button
+              key={video.id}
+              type="button"
+              className="history-video"
+              onClick={() => navigate(`/watch/${video.id}`)}
+            >
+              <span>{video.title || video.caption || "Likeup Video"}</span>
+              <small>{video.author || "Likeup User"}</small>
+            </button>
+          )) : <p className="watch-empty-note">Videos you play will appear here.</p>}
+        </section>
+
+        <section className="watch-related videos-discovery-card">
+          <h2>{relatedCategory ? `Related · ${relatedCategory}` : "Related Videos"}</h2>
+          {relatedVideos.length ? relatedVideos.map((video, index) => (
+            <button
+              key={video.id}
+              type="button"
+              className="related-video"
+              onClick={() => navigate(`/watch/${video.id}`)}
+            >
+              <div className="related-thumbnail">
+                {video.thumbnailUrl
+                  ? <img src={video.thumbnailUrl} alt="" />
+                  : <video src={video.mediaUrl} preload="metadata" muted />}
+                <span><Play size={16} fill="white" /></span>
+              </div>
+              <div className="related-info">
+                <strong>{video.title || video.caption || `Likeup Video ${index + 1}`}</strong>
+                <small>{video.author || "Likeup User"} · {video.category || "Video"}</small>
+              </div>
+            </button>
+          )) : <p className="watch-empty-note">Related uploaded videos appear here.</p>}
+        </section>
+      </div>
+
+      <div className="video-search">
+        <Search size={18} />
+        <input
+          placeholder="Search uploaded videos..."
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          aria-label="Search uploaded videos"
+          list="video-search-suggestions"
+        />
+        <datalist id="video-search-suggestions">
+          {[...new Set(allVideos.flatMap((video) => [video.title, video.author, video.category]).filter(Boolean))]
+            .slice(0, 20)
+            .map((suggestion) => <option key={suggestion} value={suggestion} />)}
+        </datalist>
+      </div>
+      {search.trim() && (
+        <div className="video-search-suggestions" aria-label="Search suggestions">
+          <span>Suggestions</span>
+          {[...new Set(allVideos.flatMap((video) => [video.title, video.author, video.category]).filter((value) => (
+            value.toLowerCase().includes(search.trim().toLowerCase())
+          )))].slice(0, 5).map((suggestion) => (
+            <button type="button" key={suggestion} onClick={() => setSearch(suggestion)}>{suggestion}</button>
+          ))}
+        </div>
+      )}
+
+      <div className="video-categories">
+        {["All", ...CATEGORIES].map((item) => (
+          <button
+            type="button"
+            key={item}
+            className={category === item ? "video-category active" : "video-category"}
+            onClick={() => setCategory(item)}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+
+      <div className="videos-toolbar">
+        <label>
+          Sort videos
+          <select value={sortBy} onChange={(event) => setSortBy(event.target.value)}>
+            <option value="latest">Latest</option>
+            <option value="popular">Popular</option>
+          </select>
+        </label>
+        <div className="videos-layout-toggle" aria-label="Video layout">
+          <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")} aria-label="List view">
+            <List size={17} />
+          </button>
+          <button type="button" className={layout === "grid" ? "active" : ""} onClick={() => setLayout("grid")} aria-label="Grid view">
+            <LayoutGrid size={17} />
+          </button>
+        </div>
+      </div>
+
+      <div className={`videos-feed${layout === "grid" ? " videos-grid" : ""}`}>
+        {isLoading && (
+          <div className="videos-loading-skeleton" aria-label="Loading videos">
+            <span /><span /><span />
+          </div>
+        )}
+        {videoPosts.length === 0 ? (
+          <div className="empty-card">
+            <h2>{isLoading
+              ? "Loading videos…"
+              : showWatchLater
+              ? "No Videos in Watch Later"
+              : allVideos.length > 0
+                ? "No Videos Match"
+                : "No Uploaded Videos Yet"}
+            </h2>
+            <p>
+              {isLoading
+                ? "Finding published videos from your community."
+                : showWatchLater
+                ? "Save a video to your Watch Later list to find it here."
+                : allVideos.length > 0
+                  ? "Try another search or category."
+                  : "Published videos will appear here. Upload from the Create page."}
+            </p>
+            {allVideos.length === 0 && (
+              <Link to="/create?type=video" className="primary-button">Go to Create Video</Link>
+            )}
+          </div>
+        ) : visibleVideos.map((post) => (
+          <VideoCard
+            key={post.id}
+            post={post}
+            user={user}
+            onUpdatePost={onUpdatePost}
+            onDeletePost={onDeletePost}
+            videoFeed
+            isWatchLater={watchLaterIds.includes(String(post.id))}
+            onToggleWatchLater={toggleWatchLater}
+          />
+        ))}
+      </div>
+      {visibleCount < videoPosts.length && (
+        <button
+          type="button"
+          className="secondary-button videos-load-more"
+          onClick={() => setPagination({
+            key: paginationKey,
+            count: Math.min(visibleCount + 8, videoPosts.length),
+          })}
+        >
+          Load more videos
+        </button>
+      )}
+    </div>
+  );
+}
+
+export default Videos;

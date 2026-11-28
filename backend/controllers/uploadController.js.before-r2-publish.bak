@@ -1,0 +1,484 @@
+import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListPartsCommand,
+  UploadPartCommand,
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { randomUUID } from "crypto";
+import path from "path";
+import UploadSession from "../models/UploadSession.js";
+import { getR2Client, getR2Config } from "../config/r2.js";
+
+const MiB = 1024 * 1024;
+const MAX_PARTS = 10_000;
+const URL_TTL_SECONDS = 15 * 60;
+const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
+const MIME_TYPES = {
+  jpg: { contentType: "image/jpeg", resourceType: "image" },
+  jpeg: { contentType: "image/jpeg", resourceType: "image" },
+  png: { contentType: "image/png", resourceType: "image" },
+  webp: { contentType: "image/webp", resourceType: "image" },
+  avif: { contentType: "image/avif", resourceType: "image" },
+  mp4: { contentType: "video/mp4", resourceType: "video" },
+  m4v: { contentType: "video/mp4", resourceType: "video" },
+  mov: { contentType: "video/quicktime", resourceType: "video" },
+  webm: { contentType: "video/webm", resourceType: "video" },
+};
+
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function handleError(res, error, label) {
+  if (error.code === "R2_NOT_CONFIGURED" || error.code === "R2_INVALID_CONFIGURATION") {
+    return res.status(503).json({ success: false, message: error.message });
+  }
+  if (error.status) {
+    return res.status(error.status).json({ success: false, message: error.message });
+  }
+  console.error(`${label}:`, error.name || "Error", error.message || "Unknown error");
+  return res.status(500).json({ success: false, message: `${label} failed.` });
+}
+
+function getValidatedFile(body, config) {
+  if (typeof body.fileName !== "string" || !body.fileName.trim() || body.fileName.length > 255) {
+    throw httpError(400, "A valid fileName is required.");
+  }
+
+  const fileName = path.basename(body.fileName.replace(/\\/g, "/")).trim();
+  const extension = path.extname(fileName).slice(1).toLowerCase();
+  const type = MIME_TYPES[extension];
+  if (!type) {
+    throw httpError(415, "This file extension is not supported.");
+  }
+
+  const requestedType = typeof body.contentType === "string" ? body.contentType.trim().toLowerCase() : "";
+  if (requestedType && requestedType !== type.contentType) {
+    throw httpError(415, "The file extension and MIME type do not match.");
+  }
+
+  const fileSize = Number(body.fileSize);
+  if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
+    throw httpError(400, "A valid fileSize is required.");
+  }
+
+  const maximum = type.resourceType === "video" ? config.maxVideoSize : config.maxImageSize;
+  if (fileSize > maximum) {
+    throw httpError(
+      413,
+      `${type.resourceType === "video" ? "Video" : "Image"} exceeds the configured maximum of ${maximum} bytes.`
+    );
+  }
+
+  const totalParts = Math.ceil(fileSize / config.partSize);
+  if (totalParts > MAX_PARTS) {
+    throw httpError(413, "This file requires more parts than the storage provider allows.");
+  }
+
+  return { fileName, fileSize, extension, ...type, totalParts };
+}
+
+async function getAllParts(client, config, session) {
+  const parts = [];
+  let partNumberMarker;
+  let isTruncated = true;
+
+  while (isTruncated) {
+    const response = await client.send(new ListPartsCommand({
+      Bucket: config.bucketName,
+      Key: session.objectKey,
+      UploadId: session.uploadId,
+      PartNumberMarker: partNumberMarker,
+    }));
+    parts.push(...(response.Parts || []));
+    isTruncated = Boolean(response.IsTruncated);
+    partNumberMarker = response.NextPartNumberMarker;
+  }
+  return parts;
+}
+
+function publicUpload(session) {
+  return {
+    uploadId: session.uploadId,
+    objectKey: session.objectKey,
+    fileName: session.fileName,
+    contentType: session.contentType,
+    resourceType: session.resourceType,
+    fileSize: session.fileSize,
+    partSize: session.partSize,
+    totalParts: session.totalParts,
+    expiresAt: session.expiresAt,
+  };
+}
+
+export async function createMultipartUpload(req, res) {
+  let client;
+  let createdUploadId;
+  let createdObjectKey;
+  try {
+    const config = getR2Config();
+    client = getR2Client();
+    const file = getValidatedFile(req.body || {}, config);
+
+    if (req.body.resumeUploadId) {
+      const session = await UploadSession.findOne({
+        uploadId: String(req.body.resumeUploadId),
+        owner: req.user._id,
+        status: "uploading",
+        expiresAt: { $gt: new Date() },
+      });
+      if (!session) throw httpError(404, "The resumable upload was not found or has expired.");
+      if (
+        session.fileName !== file.fileName
+        || session.fileSize !== file.fileSize
+        || session.contentType !== file.contentType
+      ) {
+        throw httpError(409, "The selected file does not match the saved upload.");
+      }
+
+      const parts = await getAllParts(client, config, session);
+      return res.json({
+        success: true,
+        upload: {
+          ...publicUpload(session),
+          resumed: true,
+          completedParts: parts.map(({ PartNumber, ETag }) => ({ partNumber: PartNumber, etag: ETag })),
+        },
+      });
+    }
+
+    const objectKey = `media/${req.user._id}/${new Date().toISOString().slice(0, 10)}/${randomUUID()}.${file.extension}`;
+    const expiresAt = new Date(Date.now() + config.sessionTtlHours * 60 * 60 * 1000);
+    const initiated = await client.send(new CreateMultipartUploadCommand({
+      Bucket: config.bucketName,
+      Key: objectKey,
+      ContentType: file.contentType,
+      Metadata: { owner: String(req.user._id) },
+    }));
+
+    if (!initiated.UploadId) {
+      throw new Error("R2 did not return a multipart upload ID.");
+    }
+    createdUploadId = initiated.UploadId;
+    createdObjectKey = objectKey;
+
+    const session = await UploadSession.create({
+      uploadId: initiated.UploadId,
+      owner: req.user._id,
+      objectKey,
+      fileName: file.fileName,
+      contentType: file.contentType,
+      resourceType: file.resourceType,
+      fileSize: file.fileSize,
+      partSize: config.partSize,
+      totalParts: file.totalParts,
+      expiresAt,
+    });
+
+    return res.status(201).json({
+      success: true,
+      upload: {
+        ...publicUpload(session),
+        resumed: false,
+        completedParts: [],
+      },
+    });
+  } catch (error) {
+    if (createdUploadId && createdObjectKey && client) {
+      try {
+        const config = getR2Config();
+        await client.send(new AbortMultipartUploadCommand({
+          Bucket: config.bucketName,
+          Key: createdObjectKey,
+          UploadId: createdUploadId,
+        }));
+      } catch (cleanupError) {
+        console.error("Could not abort untracked R2 upload:", cleanupError.message);
+      }
+    }
+    return handleError(res, error, "Create multipart upload");
+  }
+}
+
+export async function createPartUrl(req, res) {
+  try {
+    const config = getR2Config();
+    const session = await UploadSession.findOne({
+      uploadId: req.params.uploadId,
+      owner: req.user._id,
+      status: "uploading",
+      expiresAt: { $gt: new Date() },
+    });
+    if (!session) throw httpError(404, "Upload not found or expired.");
+
+    const partNumber = Number(req.body?.partNumber);
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > session.totalParts) {
+      throw httpError(400, "Invalid part number.");
+    }
+
+    const url = await getSignedUrl(
+      getR2Client(),
+      new UploadPartCommand({
+        Bucket: config.bucketName,
+        Key: session.objectKey,
+        UploadId: session.uploadId,
+        PartNumber: partNumber,
+      }),
+      { expiresIn: URL_TTL_SECONDS }
+    );
+    return res.json({ success: true, url, expiresIn: URL_TTL_SECONDS });
+  } catch (error) {
+    return handleError(res, error, "Create upload part URL");
+  }
+}
+
+function startsWith(bytes, signature) {
+  return signature.every((value, index) => bytes[index] === value);
+}
+
+function hasAscii(bytes, offset, text) {
+  return String.fromCharCode(...bytes.slice(offset, offset + text.length)) === text;
+}
+
+function matchesFileSignature(bytes, session) {
+  const ext = path.extname(session.fileName).slice(1).toLowerCase();
+  if (ext === "jpg" || ext === "jpeg") return startsWith(bytes, [0xff, 0xd8, 0xff]);
+  if (ext === "png") return startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (ext === "webp") return hasAscii(bytes, 0, "RIFF") && hasAscii(bytes, 8, "WEBP");
+  if (ext === "avif") {
+    return hasAscii(bytes, 4, "ftyp") && ["avif", "avis"].includes(hasAsciiValue(bytes, 8, 4));
+  }
+  if (ext === "webm") return startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]);
+  if (["mp4", "m4v", "mov"].includes(ext)) {
+    return hasAscii(bytes, 4, "ftyp");
+  }
+  return false;
+}
+
+function hasAsciiValue(bytes, offset, length) {
+  return String.fromCharCode(...bytes.slice(offset, offset + length));
+}
+
+async function verifyObject(client, config, session) {
+  const head = await client.send(new HeadObjectCommand({
+    Bucket: config.bucketName,
+    Key: session.objectKey,
+  }));
+  if (Number(head.ContentLength) !== session.fileSize) {
+    throw httpError(422, "Uploaded object size does not match the selected file.");
+  }
+
+  const response = await client.send(new GetObjectCommand({
+    Bucket: config.bucketName,
+    Key: session.objectKey,
+    Range: "bytes=0-63",
+  }));
+  if (!response.Body) throw httpError(422, "Uploaded object could not be verified.");
+  const bytes = new Uint8Array(await response.Body.transformToByteArray());
+  if (!matchesFileSignature(bytes, session)) {
+    throw httpError(415, "The file content does not match a supported image or video format.");
+  }
+  return head;
+}
+
+function validatedMetadata(value, max) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 && number <= max ? number : null;
+}
+
+export async function completeMultipartUpload(req, res) {
+  const client = getR2Client();
+  let session;
+  try {
+    const config = getR2Config();
+    session = await UploadSession.findOne({
+      uploadId: req.params.uploadId,
+      owner: req.user._id,
+      status: { $in: ["uploading", "completed"] },
+      expiresAt: { $gt: new Date() },
+    });
+    if (!session) throw httpError(404, "Upload not found or expired.");
+
+    if (session.status === "completed") {
+      return res.json({ success: true, upload: publicUpload(session), media: await createMediaResponse(client, config, session) });
+    }
+
+    const suppliedParts = req.body?.parts;
+    if (!Array.isArray(suppliedParts) || suppliedParts.length !== session.totalParts) {
+      throw httpError(400, `Exactly ${session.totalParts} uploaded parts are required.`);
+    }
+    const normalizedParts = suppliedParts.map((part) => ({
+      PartNumber: Number(part?.partNumber),
+      ETag: typeof part?.etag === "string" ? part.etag : "",
+    }));
+    if (normalizedParts.some((part, index) => (
+      part.PartNumber !== index + 1 || !part.ETag || part.ETag.length > 200
+    ))) {
+      throw httpError(400, "Parts must include consecutive part numbers and their ETags.");
+    }
+
+    const storedParts = await getAllParts(client, config, session);
+    if (storedParts.length !== session.totalParts) {
+      throw httpError(409, "Not all upload parts have reached R2.");
+    }
+    const completeParts = normalizedParts.map((part, index) => {
+      const stored = storedParts.find((item) => item.PartNumber === part.PartNumber);
+      if (!stored || stored.ETag !== part.ETag) {
+        throw httpError(409, `Part ${part.PartNumber} is missing or has changed; retry that part.`);
+      }
+      const expectedSize = part.PartNumber < session.totalParts
+        ? session.partSize
+        : session.fileSize - session.partSize * (session.totalParts - 1);
+      if (Number(stored.Size) !== expectedSize) {
+        throw httpError(409, `Part ${part.PartNumber} has an unexpected size.`);
+      }
+      return { PartNumber: part.PartNumber, ETag: part.ETag };
+    });
+
+    const claimedBy = await UploadSession.findOneAndUpdate(
+      { _id: session._id, status: "uploading" },
+      {
+        $set: {
+          status: "completing",
+          duration: validatedMetadata(req.body.duration, 36_000),
+          width: validatedMetadata(req.body.width, 32_768),
+          height: validatedMetadata(req.body.height, 32_768),
+        },
+      },
+      { new: true }
+    );
+    if (!claimedBy) throw httpError(409, "This upload is already being completed.");
+
+    try {
+      await client.send(new CompleteMultipartUploadCommand({
+        Bucket: config.bucketName,
+        Key: session.objectKey,
+        UploadId: session.uploadId,
+        MultipartUpload: { Parts: completeParts },
+      }));
+      await verifyObject(client, config, session);
+      session = await UploadSession.findByIdAndUpdate(
+        session._id,
+        { $set: { status: "completed" } },
+        { new: true }
+      );
+    } catch (completionError) {
+      await UploadSession.updateOne(
+        { _id: session._id, status: "completing" },
+        { $set: { status: "uploading" } }
+      );
+      if (completionError.status === 415 || completionError.status === 422) {
+        try {
+          await client.send(new DeleteObjectCommand({
+            Bucket: config.bucketName,
+            Key: session.objectKey,
+          }));
+          await UploadSession.updateOne({ _id: session._id }, { $set: { status: "aborted" } });
+        } catch (deleteError) {
+          console.error("Could not remove invalid R2 upload:", deleteError.message);
+        }
+      }
+      throw completionError;
+    }
+
+    return res.json({
+      success: true,
+      upload: publicUpload(session),
+      media: await createMediaResponse(client, config, session),
+    });
+  } catch (error) {
+    return handleError(res, error, "Complete multipart upload");
+  }
+}
+
+async function createMediaResponse(client, config, session, visibility = "private") {
+  const publicUrl = visibility === "public" && config.publicBaseUrl
+    ? `${config.publicBaseUrl}/${session.objectKey.split("/").map(encodeURIComponent).join("/")}`
+    : "";
+  const url = publicUrl || await getSignedUrl(
+    client,
+    new GetObjectCommand({ Bucket: config.bucketName, Key: session.objectKey }),
+    { expiresIn: DOWNLOAD_URL_TTL_SECONDS }
+  );
+  return {
+    uploadId: session.uploadId,
+    url,
+    objectKey: session.objectKey,
+    fileName: session.fileName,
+    contentType: session.contentType,
+    resourceType: session.resourceType,
+    size: session.fileSize,
+    width: session.width,
+    height: session.height,
+    duration: session.duration,
+    expiresAt: publicUrl ? null : new Date(Date.now() + DOWNLOAD_URL_TTL_SECONDS * 1000),
+  };
+}
+
+export async function abortMultipartUpload(req, res) {
+  try {
+    const config = getR2Config();
+    const client = getR2Client();
+    const session = await UploadSession.findOne({
+      uploadId: req.params.uploadId,
+      owner: req.user._id,
+      status: { $in: ["uploading", "completed"] },
+    });
+    if (!session) throw httpError(404, "Upload not found.");
+
+    if (session.status === "uploading") {
+      await client.send(new AbortMultipartUploadCommand({
+        Bucket: config.bucketName,
+        Key: session.objectKey,
+        UploadId: session.uploadId,
+      }));
+    } else {
+      await client.send(new DeleteObjectCommand({
+        Bucket: config.bucketName,
+        Key: session.objectKey,
+      }));
+    }
+    session.status = "aborted";
+    await session.save();
+    return res.json({ success: true, message: "Upload cancelled." });
+  } catch (error) {
+    return handleError(res, error, "Abort multipart upload");
+  }
+}
+
+export async function cleanupExpiredMultipartUploads() {
+  const config = getR2Config();
+  const client = getR2Client();
+  const expiredSessions = await UploadSession.find({
+    status: { $in: ["uploading", "completed"] },
+    expiresAt: { $lt: new Date() },
+  }).limit(100);
+
+  for (const session of expiredSessions) {
+    try {
+      if (session.status === "uploading") {
+        await client.send(new AbortMultipartUploadCommand({
+          Bucket: config.bucketName,
+          Key: session.objectKey,
+          UploadId: session.uploadId,
+        }));
+      } else {
+        await client.send(new DeleteObjectCommand({
+          Bucket: config.bucketName,
+          Key: session.objectKey,
+        }));
+      }
+      session.status = "expired";
+      await session.save();
+    } catch (error) {
+      console.error("Expired R2 upload cleanup failed:", error.name || "Error", error.message || "Unknown error");
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "watch": [
+    "server.js",
+    "app.js",
+    "config",
+    "controllers",
+    "middleware",
+    "models",
+    "routes",
+    "utils"
+  ],
+  "ext": "js,mjs,json",
+  "ignore": [
+    "node_modules/**",
+    "uploads/**",
+    "logs/**",
+    "coverage/**",
+    "**/*.log",
+    "../frontend/dist/**",
+    "**/*.bak",
+    "**/*.before-*",
+    "**/*backup*"
+  ],
+  "signal": "SIGTERM"
+}

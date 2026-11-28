@@ -1,0 +1,45 @@
+import express from "express";
+import {
+  createPost,
+  getFeed,
+  getSinglePost,
+  likePost,
+  unlikePost,
+  addComment,
+  getComments,
+  deletePost,
+} from "../controllers/postController.js";
+import { protect } from "../middleware/authMiddleware.js";
+import upload from "../middleware/uploadMiddleware.js";
+
+const router = express.Router();
+
+// POST: /api/posts - Create a new post (requires authentication)
+router.post("/", protect, upload.fields([
+  { name: "files", maxCount: 10 },
+  { name: "thumbnail", maxCount: 1 },
+  { name: "cover", maxCount: 1 },
+]), createPost);
+
+// GET: /api/posts/feed - Get public feed with pagination (optional auth)
+router.get("/feed", protect, getFeed);
+
+// GET: /api/posts/:id - Get single post
+router.get("/:id", protect, getSinglePost);
+
+// POST: /api/posts/:id/like - Like a post
+router.post("/:id/like", protect, likePost);
+
+// POST: /api/posts/:id/unlike - Unlike a post
+router.post("/:id/unlike", protect, unlikePost);
+
+// POST: /api/posts/:id/comments - Add a comment
+router.post("/:id/comments", protect, addComment);
+
+// GET: /api/posts/:id/comments - Get comments for a post
+router.get("/:id/comments", protect, getComments);
+
+// DELETE: /api/posts/:id - Delete a post (owner only)
+router.delete("/:id", protect, deletePost);
+
+export default router;

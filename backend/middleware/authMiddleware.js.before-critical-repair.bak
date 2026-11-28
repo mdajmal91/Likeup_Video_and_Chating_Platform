@@ -1,0 +1,52 @@
+import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
+
+export const protect = async (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ success: false, message: "The LikeUp database is unavailable. Please try again shortly." });
+  }
+  try {
+    const token = req.cookies?.likeup_session;
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: "Not authorized, no token",
+      });
+    }
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    req.user = await mongoose.model("User").findById(decoded.id).select("-password");
+
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    if ((req.user.tokenVersion || 0) !== (decoded.version || 0)) {
+      return res.status(401).json({ success: false, message: "Session expired. Please sign in again." });
+    }
+
+    next();
+  } catch (error) {
+    return res.status(401).json({
+      success: false,
+      message: "Not authorized, token failed",
+    });
+  }
+};
+
+export const authorize = (...roles) => {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Not authorized as user role",
+      });
+    }
+    next();
+  };
+};

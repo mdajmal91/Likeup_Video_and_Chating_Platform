@@ -1,0 +1,30 @@
+import express from "express";
+import rateLimit from "express-rate-limit";
+import { protect } from "../middleware/authMiddleware.js";
+import {
+  abortMultipartUpload,
+  completeMultipartUpload,
+  createMultipartUpload,
+  createPartUrl,
+} from "../controllers/uploadController.js";
+
+const router = express.Router();
+const createUploadLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+const partUrlLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10_000,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+router.post("/multipart/create", protect, createUploadLimit, createMultipartUpload);
+router.post("/multipart/:uploadId/part-url", protect, partUrlLimit, createPartUrl);
+router.post("/multipart/:uploadId/complete", protect, completeMultipartUpload);
+router.delete("/multipart/:uploadId/abort", protect, abortMultipartUpload);
+
+export default router;

@@ -1,0 +1,32 @@
+import axios from "axios";
+
+const configuredBase = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const apiBaseURL = !configuredBase
+  ? "/api"
+  : configuredBase.endsWith("/api")
+    ? configuredBase
+    : `${configuredBase}/api`;
+
+const api = axios.create({
+  baseURL: apiBaseURL,
+  withCredentials: true,
+  headers: {
+    "Content-Type": "application/json",
+  },
+});
+
+api.interceptors.response.use(
+  (response) => response,
+
+  (error) => {
+    const message = !error.response
+      ? "LikeUp backend is unavailable. Check that the backend is running and connected to MongoDB, then try again."
+      : error.response?.data?.message || error.message || "Something went wrong. Please try again.";
+
+    error.message = message;
+
+    return Promise.reject(error);
+  }
+);
+
+export default api;

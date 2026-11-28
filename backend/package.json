@@ -1,0 +1,46 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "app.js",
+  "scripts": {
+    "test": "node --test",
+    "start": "node server.js",
+    "dev": "nodemon server.js",
+    "dev:backend": "nodemon server.js",
+    "fix:media": "node scripts/fixMedia.js",
+    "check:db": "node scripts/checkDb.js",
+    "diagnose:db": "node scripts/diagnoseMongo.js",
+    "diagnose:r2": "node scripts/diagnoseR2ReadOnly.js",
+    "check:r2": "node scripts/checkR2.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1169.0",
+    "@aws-sdk/s3-request-presigner": "^3.1169.0",
+    "@smithy/node-http-handler": "^4.14.2",
+    "bcryptjs": "^3.0.3",
+    "cloudinary": "^2.11.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.4",
+    "helmet": "^8.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb-connection-string-url": "^7.0.2",
+    "mongoose": "^9.12.1",
+    "morgan": "^1.12.1",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.5.0",
+    "socket.io": "^4.8.4",
+    "uuid": "^14.0.3"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "nodemon": "^3.1.14"
+  }
+}

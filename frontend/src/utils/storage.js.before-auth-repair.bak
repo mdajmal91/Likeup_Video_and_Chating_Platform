@@ -1,0 +1,402 @@
+const USERS_KEY = "likeup_demo_users";
+const CURRENT_USER_KEY = "likeup_current_user";
+const GUEST_ID_KEY = "likeup_guest_id";
+
+function saveCurrentUser(user, remember = true) {
+  try {
+    const destination = remember ? localStorage : sessionStorage;
+    const otherStorage = remember ? sessionStorage : localStorage;
+    otherStorage.removeItem(CURRENT_USER_KEY);
+    destination.setItem(CURRENT_USER_KEY, JSON.stringify(user));
+    window.dispatchEvent(new Event("likeup-user-change"));
+  } catch {
+    throw new Error(
+      "Your browser could not save the login session. Enable site storage and try again."
+    );
+  }
+}
+
+function saveActiveUser(user) {
+  let isSessionUser;
+  try {
+    isSessionUser = Boolean(sessionStorage.getItem(CURRENT_USER_KEY));
+  } catch {
+    throw new Error(
+      "Your browser could not update the login session. Enable site storage and try again."
+    );
+  }
+  saveCurrentUser(user, !isSessionUser);
+}
+
+// Get all registered demo users
+export function getUsers() {
+  let storedUsers;
+
+  try {
+    storedUsers = localStorage.getItem(USERS_KEY);
+  } catch {
+    throw new Error(
+      "Your browser could not access saved accounts. Please enable site storage and try again."
+    );
+  }
+
+  if (!storedUsers) return [];
+
+  try {
+    const users = JSON.parse(storedUsers);
+
+    if (!Array.isArray(users)) {
+      throw new Error("Saved account data is not a list.");
+    }
+
+    return users;
+  } catch {
+    throw new Error(
+      "Saved account data could not be read. Clear this site's saved data or restore a valid account backup."
+    );
+  }
+}
+
+// Save all users
+function saveUsers(users) {
+  try {
+    localStorage.setItem(USERS_KEY, JSON.stringify(users));
+  } catch {
+    throw new Error(
+      "Your browser could not save the account. Check available site storage and try again."
+    );
+  }
+}
+
+function withoutPasswordHash(user) {
+  const safeUser = { ...user };
+  delete safeUser.passwordHash;
+  return safeUser;
+}
+
+// Create a unique demo user ID
+function createUserId() {
+  return (
+    "LU" +
+    Date.now().toString(36).toUpperCase() +
+    Math.random().toString(36).slice(2, 7).toUpperCase()
+  );
+}
+
+export function createGuestSession() {
+  let guestId;
+
+  try {
+    guestId = localStorage.getItem(GUEST_ID_KEY);
+    if (!guestId) {
+      guestId = createUserId();
+      localStorage.setItem(GUEST_ID_KEY, guestId);
+    }
+
+    const guestUser = {
+      id: `GUEST-${guestId}`,
+      name: "Guest",
+      username: "guest",
+      email: "",
+      phone: "",
+      isGuest: true,
+    };
+
+    saveCurrentUser(guestUser);
+    return guestUser;
+  } catch {
+    throw new Error(
+      "Guest access could not be saved in this browser. Enable site storage or use the home page to browse publicly."
+    );
+  }
+}
+
+// Generate SHA-256 password hash
+async function hashPassword(password) {
+  if (!window.crypto?.subtle) {
+    throw new Error(
+      "Secure password hashing is unavailable. Please use localhost or HTTPS."
+    );
+  }
+
+  const encoded = new TextEncoder().encode(password);
+  const hash = await window.crypto.subtle.digest("SHA-256", encoded);
+
+  return Array.from(new Uint8Array(hash))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Register a new demo user
+export async function registerUser(userData) {
+  const users = getUsers();
+
+  const email = userData.email.trim().toLowerCase();
+  const username = userData.username.trim().toLowerCase();
+
+  const existingUser = users.find(
+    (user) =>
+      user.email?.trim().toLowerCase() === email ||
+      user.username?.trim().toLowerCase() === username ||
+      (userData.phone?.trim() && user.phone === userData.phone.trim())
+  );
+
+  if (existingUser) {
+    throw new Error("Email or username already registered.");
+  }
+
+  if (!userData.password || userData.password.length < 6) {
+    throw new Error("Password must be at least 6 characters.");
+  }
+
+  const passwordHash = await hashPassword(userData.password);
+
+  const newUser = {
+    id: createUserId(),
+    name: userData.name.trim(),
+    username,
+    email,
+    phone: userData.phone?.trim() || "",
+    passwordHash,
+    profilePhoto: userData.profilePhoto || "",
+    coverPhoto: "",
+    bio: "Welcome to my Likeup profile!",
+    followers: [],
+    following: [],
+    createdAt: new Date().toISOString(),
+  };
+
+  saveUsers([...users, newUser]);
+
+  return withoutPasswordHash(newUser);
+}
+
+// Login demo user
+export async function loginUser(identifier, password, remember = true) {
+  const users = getUsers();
+
+  const value = identifier.trim().toLowerCase();
+
+  const user = users.find(
+    (item) =>
+      item.email?.trim().toLowerCase() === value ||
+      item.username?.trim().toLowerCase() === value ||
+      item.id?.trim().toLowerCase() === value ||
+      (item.phone && item.phone === value)
+  );
+
+  if (!user) {
+    throw new Error(
+      "Account not found in this browser. Use the same browser and site address where you registered, and check your email or username."
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+
+  if (passwordHash !== user.passwordHash) {
+    throw new Error("Incorrect password.");
+  }
+
+  const safeUser = withoutPasswordHash(user);
+
+  saveCurrentUser(safeUser, remember);
+
+  return safeUser;
+}
+
+// Get currently logged-in demo user
+export function getCurrentUser() {
+  try {
+    const storedUser = localStorage.getItem(CURRENT_USER_KEY)
+      || sessionStorage.getItem(CURRENT_USER_KEY);
+    return storedUser ? JSON.parse(storedUser) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Update current user's profile
+export function updateUserProfile(userId, updates) {
+  const users = getUsers();
+
+  const index = users.findIndex(
+    (user) => user.id === userId
+  );
+
+  const existingUser = index >= 0 ? users[index] : getCurrentUser();
+  if (!existingUser || existingUser.id !== userId || (index === -1 && !existingUser.isGuest)) {
+    throw new Error("User not found.");
+  }
+
+  const allowedUpdates = {
+    name: updates.name,
+    username: updates.username,
+    bio: updates.bio,
+    website: updates.website,
+    isPrivate: updates.isPrivate,
+    profilePhoto: updates.profilePhoto,
+    coverPhoto: updates.coverPhoto,
+    phone: updates.phone,
+  };
+
+  // Remove undefined fields
+  Object.keys(allowedUpdates).forEach((key) => {
+    if (allowedUpdates[key] === undefined) {
+      delete allowedUpdates[key];
+    }
+  });
+
+  if (allowedUpdates.username !== undefined) {
+    const username = String(allowedUpdates.username).trim().toLowerCase();
+    if (!/^[a-z0-9._]{3,30}$/.test(username)) {
+      throw new Error("Username must be 3–30 characters and use letters, numbers, dots or underscores.");
+    }
+    if (existingUser.isGuest && username !== existingUser.username) {
+      throw new Error("Guest accounts cannot change their username.");
+    }
+    if (users.some((user, userIndex) => (
+      userIndex !== index && user.username?.toLowerCase() === username
+    ))) {
+      throw new Error("That username is already taken.");
+    }
+    allowedUpdates.username = username;
+  }
+
+  if (allowedUpdates.website !== undefined) {
+    const website = String(allowedUpdates.website).trim();
+    if (website) {
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(website.startsWith("http://") || website.startsWith("https://")
+          ? website
+          : `https://${website}`);
+      } catch {
+        throw new Error("Enter a valid website URL.");
+      }
+      if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+        throw new Error("Website links must use HTTP or HTTPS.");
+      }
+      allowedUpdates.website = parsedUrl.toString();
+    } else {
+      allowedUpdates.website = "";
+    }
+  }
+
+  const updatedUser = {
+    ...existingUser,
+    ...allowedUpdates,
+    id: existingUser.id,
+    email: existingUser.email,
+    passwordHash: existingUser.passwordHash,
+  };
+
+  if (index >= 0) {
+    users[index] = updatedUser;
+    saveUsers(users);
+  }
+
+  const safeUser = withoutPasswordHash(updatedUser);
+
+  saveActiveUser(safeUser);
+
+  return safeUser;
+}
+
+export function updateUserFollow(currentUserId, targetUserId, shouldFollow) {
+  const currentId = String(currentUserId || "");
+  const targetId = String(targetUserId || "");
+  if (!currentId || !targetId || currentId === targetId) {
+    throw new Error("Choose another user to follow.");
+  }
+
+  const users = getUsers();
+  const currentIndex = users.findIndex((account) => String(account.id) === currentId);
+  const targetIndex = users.findIndex((account) => String(account.id) === targetId);
+  if (targetIndex === -1) throw new Error("This user profile is no longer available.");
+
+  const currentUser = currentIndex >= 0
+    ? users[currentIndex]
+    : getCurrentUser();
+  if (!currentUser || String(currentUser.id) !== currentId) {
+    throw new Error("Your current account could not be verified.");
+  }
+  const targetUser = users[targetIndex];
+  const currentFollowing = new Set((currentUser.following || []).map(String));
+  const targetFollowers = new Set((targetUser.followers || []).map(String));
+
+  if (shouldFollow) {
+    currentFollowing.add(targetId);
+    targetFollowers.add(currentId);
+  } else {
+    currentFollowing.delete(targetId);
+    targetFollowers.delete(currentId);
+  }
+
+  const updatedCurrentUser = { ...currentUser, following: Array.from(currentFollowing) };
+  users[targetIndex] = { ...targetUser, followers: Array.from(targetFollowers) };
+  if (currentIndex >= 0) users[currentIndex] = updatedCurrentUser;
+  saveUsers(users);
+
+  const safeUser = withoutPasswordHash(updatedCurrentUser);
+  try {
+    saveActiveUser(safeUser);
+    localStorage.setItem(`likeup_following_${currentId}`, JSON.stringify(safeUser.following));
+  } catch {
+    throw new Error("Follow status changed, but could not be synchronized to the current session.");
+  }
+  return safeUser;
+}
+
+// Reset demo password using the registered email or username
+export async function resetDemoPassword(identifier, newPassword) {
+  const users = getUsers();
+
+  const normalizedIdentifier = identifier.trim().toLowerCase();
+
+  const index = users.findIndex(
+    (user) =>
+      user.email?.trim().toLowerCase() === normalizedIdentifier ||
+      user.username?.trim().toLowerCase() === normalizedIdentifier ||
+      user.id?.trim().toLowerCase() === normalizedIdentifier ||
+      (user.phone && user.phone === normalizedIdentifier)
+  );
+
+  if (index === -1) {
+    throw new Error(
+      "No account found with this email or username in this browser. Use the same browser and site address where you registered."
+    );
+  }
+
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error("Password must contain at least 6 characters.");
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+
+  users[index] = {
+    ...users[index],
+    passwordHash,
+  };
+
+  saveUsers(users);
+
+  return true;
+}
+
+// Logout current user
+export function logoutUser() {
+  try {
+    localStorage.removeItem(CURRENT_USER_KEY);
+    sessionStorage.removeItem(CURRENT_USER_KEY);
+    window.dispatchEvent(new Event("likeup-user-change"));
+  } catch {
+    throw new Error(
+      "Your browser could not clear the login session. Enable site storage and try again."
+    );
+  }
+}
+
+// Check whether user is logged in
+export function isLoggedIn() {
+  return Boolean(getCurrentUser());
+}

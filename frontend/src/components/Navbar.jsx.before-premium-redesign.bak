@@ -1,0 +1,484 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bell,
+  Check,
+  ChevronDown,
+  CircleHelp,
+  Clock3,
+  Compass,
+  LogOut,
+  MessageCircle,
+  Moon,
+  PlusSquare,
+  Search,
+  Sun,
+  UserCircle,
+  X,
+} from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
+import { loadSharedContent } from "../utils/contentStorage";
+import { getUsers } from "../utils/storage";
+import { notify } from "../utils/feedback";
+
+const HISTORY_LIMIT = 6;
+
+function readSearchHistory(key) {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(stored)
+      ? stored.filter((query) => typeof query === "string").slice(0, HISTORY_LIMIT)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function getPublicAccounts() {
+  try {
+    return getUsers().map(({ id, name, username, profilePhoto, isPrivate }) => ({
+      id: String(id),
+      name: name || "Likeup User",
+      username: username || "",
+      profilePhoto: profilePhoto || "",
+      isPrivate: Boolean(isPrivate),
+    }));
+  } catch (error) {
+    return { error: error.message || "Accounts could not be loaded.", accounts: [] };
+  }
+}
+
+function loadNotifications() {
+  try {
+    return { posts: loadSharedContent(), error: "" };
+  } catch (error) {
+    return { posts: [], error: error.message || "Updates could not be loaded." };
+  }
+}
+
+function contentLabel(post) {
+  if (post.type === "video") return "shared a video";
+  if (post.type === "reel") return "shared a reel";
+  return "shared a post";
+}
+
+function contentTarget(post) {
+  if (post.type === "video") return `/watch/${encodeURIComponent(post.id)}`;
+  if (post.type === "reel") return `/reels?reel=${encodeURIComponent(post.id)}`;
+  return `/?post=${encodeURIComponent(post.id)}`;
+}
+
+function Navbar() {
+  const { user, isAuthenticated, logout } = useAuth();
+  const navigate = useNavigate();
+  const searchRef = useRef(null);
+  const headerRef = useRef(null);
+  const searchKey = `likeup_nav_search_${user?.id || "guest"}`;
+  const readKey = `likeup_nav_notifications_read_${user?.id || "guest"}`;
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchHistoryState, setSearchHistoryState] = useState(() => ({
+    key: searchKey,
+    items: readSearchHistory(searchKey),
+  }));
+  const searchHistory = searchHistoryState.key === searchKey
+    ? searchHistoryState.items
+    : readSearchHistory(searchKey);
+  const [accountsResult] = useState(getPublicAccounts);
+  const [contentResult, setContentResult] = useState(loadNotifications);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("likeup_theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const [notificationReadState, setNotificationReadState] = useState(() => {
+    try {
+      return { key: readKey, value: Number(localStorage.getItem(readKey)) || 0 };
+    } catch {
+      return { key: readKey, value: 0 };
+    }
+  });
+  const notificationReadAt = notificationReadState.key === readKey
+    ? notificationReadState.value
+    : (() => {
+      try {
+        return Number(localStorage.getItem(readKey)) || 0;
+      } catch {
+        return 0;
+      }
+    })();
+
+  useEffect(() => {
+    if (searchHistoryState.key !== searchKey) return;
+    try {
+      localStorage.setItem(searchKey, JSON.stringify(searchHistory));
+    } catch {
+      return;
+    }
+  }, [searchHistory, searchHistoryState.key, searchKey]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.dispatchEvent(new CustomEvent("likeup-theme-change", { detail: theme }));
+    try {
+      localStorage.setItem("likeup_theme", theme);
+    } catch {
+      return;
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    function syncContent(event) {
+      if (event.type === "storage" && event.key && event.key !== "likeup_posts_feed_v1") return;
+      setContentResult(loadNotifications());
+    }
+    window.addEventListener("storage", syncContent);
+    window.addEventListener("likeup-content-change", syncContent);
+    return () => {
+      window.removeEventListener("storage", syncContent);
+      window.removeEventListener("likeup-content-change", syncContent);
+    };
+  }, []);
+
+  useEffect(() => {
+    function openSidebarNotifications() {
+      setSearchOpen(false);
+      setProfileMenuOpen(false);
+      setHelpOpen(false);
+      setNotificationsOpen(true);
+      const readAt = Date.now();
+      setNotificationReadState({ key: readKey, value: readAt });
+      try {
+        localStorage.setItem(readKey, String(readAt));
+        window.dispatchEvent(new Event("likeup-notifications-read"));
+      } catch {
+        return;
+      }
+    }
+
+    window.addEventListener("likeup-open-notifications", openSidebarNotifications);
+    return () => window.removeEventListener("likeup-open-notifications", openSidebarNotifications);
+  }, [readKey]);
+
+  useEffect(() => {
+    function closeMenus(event) {
+      if (headerRef.current && !headerRef.current.contains(event.target)) {
+        setSearchOpen(false);
+        setNotificationsOpen(false);
+        setProfileMenuOpen(false);
+        setHelpOpen(false);
+      }
+    }
+    function closeOnEscape(event) {
+      if (event.key === "Escape") {
+        setSearchOpen(false);
+        setNotificationsOpen(false);
+        setProfileMenuOpen(false);
+        setHelpOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", closeMenus);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("mousedown", closeMenus);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, []);
+
+  const knownAccounts = Array.isArray(accountsResult) ? accountsResult : [];
+  const currentAccount = user?.id ? [{
+    id: String(user.id),
+    name: user.name || "Likeup User",
+    username: user.username || "",
+    profilePhoto: user.profilePhoto || "",
+    isPrivate: Boolean(user.isPrivate),
+  }] : [];
+  const publicAccounts = [...knownAccounts, ...currentAccount]
+    .filter((account, index, list) => (
+      (!account.isPrivate || String(account.id) === String(user?.id))
+      && list.findIndex((item) => item.id === account.id) === index
+    ));
+  const searchMatches = useMemo(() => {
+    const normalizedQuery = query.trim().toLowerCase();
+    if (!normalizedQuery) return { accounts: [], content: [] };
+    const accounts = publicAccounts
+      .filter((account) => `${account.name} ${account.username}`.toLowerCase().includes(normalizedQuery))
+      .slice(0, 4);
+    const content = contentResult.posts
+      .filter((post) => {
+        const ownerId = String(post.userId || post.authorId || "");
+        const isPrivate = post.visibility === "private" || post.audience === "private";
+        const matchesText = [
+          post.caption,
+          post.title,
+          post.author,
+          post.authorUsername,
+          post.category,
+          ...(Array.isArray(post.hashtags) ? post.hashtags : []),
+        ].some((value) => String(value || "").toLowerCase().includes(normalizedQuery));
+        const isPublic = post.audience !== "followers" && !isPrivate;
+        return matchesText && (isPublic || ownerId === String(user?.id));
+      })
+      .slice(0, 5);
+    return { accounts, content };
+  }, [contentResult.posts, publicAccounts, query, user?.id]);
+
+  const notifications = useMemo(() => contentResult.posts
+    .filter((post) => {
+      const ownerId = String(post.userId || post.authorId || "");
+      const isPrivate = post.visibility === "private" || post.audience !== "public";
+      return ownerId !== String(user?.id)
+        && !isPrivate;
+    })
+    .sort((a, b) => new Date(b.createdAt || b.time || 0) - new Date(a.createdAt || a.time || 0))
+    .slice(0, 8), [contentResult.posts, user?.id]);
+
+  const unreadCount = notifications.filter((post) => (
+    new Date(post.createdAt || post.time || 0).getTime() > notificationReadAt
+  )).length;
+
+  function rememberSearch(value) {
+    const normalized = value.trim();
+    if (!normalized) return;
+    setSearchHistoryState((previousState) => {
+      const previous = previousState.key === searchKey ? previousState.items : readSearchHistory(searchKey);
+      return {
+        key: searchKey,
+        items: [
+          normalized,
+          ...previous.filter((item) => item.toLowerCase() !== normalized.toLowerCase()),
+        ].slice(0, HISTORY_LIMIT),
+      };
+    });
+  }
+
+  function openSearchResult(path, searchTerm = query) {
+    rememberSearch(searchTerm);
+    setSearchOpen(false);
+    setQuery("");
+    navigate(path);
+  }
+
+  function submitSearch(event) {
+    event.preventDefault();
+    if (!query.trim()) {
+      searchRef.current?.focus();
+      return;
+    }
+    openSearchResult(`/?view=explore&search=${encodeURIComponent(query.trim())}`);
+  }
+
+  function showNotifications() {
+    setNotificationsOpen((open) => {
+      if (!open) {
+        const readAt = Date.now();
+        setNotificationReadState({ key: readKey, value: readAt });
+        try {
+          localStorage.setItem(readKey, String(readAt));
+          window.dispatchEvent(new Event("likeup-notifications-read"));
+        } catch {
+          return true;
+        }
+      }
+      return !open;
+    });
+  }
+
+  function toggleTheme() {
+    setTheme((current) => current === "dark" ? "light" : "dark");
+  }
+
+  async function handleLogout() {
+    setProfileMenuOpen(false);
+    try {
+      await logout();
+    } catch {
+      notify("Signed out on this device, but the server could not confirm session removal.", "error");
+    }
+    navigate("/login", { replace: true });
+  }
+
+  return (
+    <header className="topbar" ref={headerRef}>
+      <Link to="/" className="brand" aria-label="LikeUp home" onClick={() => setSearchOpen(false)}>
+        Like<span>up</span>
+      </Link>
+
+      <div className={`navbar-search-wrap${searchOpen ? " is-open" : ""}`}>
+        <form className="search-box navbar-search-box" role="search" onSubmit={submitSearch}>
+          <Search size={19} aria-hidden="true"/>
+          <input
+            ref={searchRef}
+            type="search"
+            placeholder="Search people, videos, posts..."
+            aria-label="Search Likeup"
+            aria-expanded={searchOpen}
+            aria-controls="navbar-search-panel"
+            value={query}
+            onFocus={() => { setSearchOpen(true); setNotificationsOpen(false); setProfileMenuOpen(false); }}
+            onChange={(event) => { setQuery(event.target.value); setSearchOpen(true); }}
+          />
+          <button type="submit" className="navbar-search-submit" aria-label="Submit search">
+            <Search size={16}/>
+          </button>
+          {query && (
+            <button type="button" className="navbar-search-clear" aria-label="Clear search" onClick={() => { setQuery(""); searchRef.current?.focus(); }}>
+              <X size={15}/>
+            </button>
+          )}
+        </form>
+
+        {searchOpen && (
+          <div className="navbar-popover navbar-search-panel" id="navbar-search-panel">
+            {query.trim() ? (
+              <>
+                {searchMatches.accounts.length > 0 && (
+                  <section>
+                    <h2>People</h2>
+                    {searchMatches.accounts.map((account) => (
+                      <button type="button" className="navbar-search-result" key={account.id} onClick={() => openSearchResult(`/profile?user=${encodeURIComponent(account.id)}`)}>
+                        <span className="navbar-result-avatar">
+                          {account.profilePhoto ? <img src={account.profilePhoto} alt=""/> : account.name.charAt(0).toUpperCase()}
+                        </span>
+                        <span><strong>{account.name}</strong><small>@{account.username}</small></span>
+                      </button>
+                    ))}
+                  </section>
+                )}
+                {searchMatches.content.length > 0 && (
+                  <section>
+                    <h2>Posts & videos</h2>
+                    {searchMatches.content.map((post) => (
+                      <button type="button" className="navbar-search-result" key={post.id} onClick={() => openSearchResult(contentTarget(post))}>
+                        <span className="navbar-search-result-icon"><Compass size={17}/></span>
+                        <span><strong>{post.title || post.caption || contentLabel(post)}</strong><small>{contentLabel(post)}{post.category ? ` · ${post.category}` : ""}</small></span>
+                      </button>
+                    ))}
+                  </section>
+                )}
+                {!searchMatches.accounts.length && !searchMatches.content.length && (
+                  <p className="navbar-search-empty">
+                    {accountsResult.error || contentResult.error || "No matches yet. Try a name, username, hashtag, or video title."}
+                  </p>
+                )}
+                {contentResult.error && <p className="navbar-inline-error" role="status">{contentResult.error}</p>}
+              </>
+            ) : (
+              <section>
+                <div className="navbar-popover-heading">
+                  <h2>Recent searches</h2>
+                  {searchHistory.length > 0 && <button type="button" onClick={() => setSearchHistoryState({ key: searchKey, items: [] })}>Clear</button>}
+                </div>
+                {searchHistory.map((item) => (
+                  <div className="navbar-history-row" key={item}>
+                    <button type="button" onClick={() => setQuery(item)}><Clock3 size={15}/><span>{item}</span></button>
+                    <button type="button" aria-label={`Remove ${item} from search history`} onClick={() => setSearchHistoryState((state) => ({ key: searchKey, items: (state.key === searchKey ? state.items : readSearchHistory(searchKey)).filter((entry) => entry !== item) }))}><X size={14}/></button>
+                  </div>
+                ))}
+                {searchHistory.length === 0 && <p className="navbar-search-empty">Your recent searches will appear here.</p>}
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+
+      <nav className="top-actions" aria-label="Quick actions">
+        {isAuthenticated ? (
+          <>
+            <Link to="/create" className="icon-button navbar-desktop-action" aria-label="Create" title="Create"><PlusSquare size={20}/></Link>
+            <Link to="/chat" className="icon-button navbar-desktop-action" aria-label="Messages" title="Messages"><MessageCircle size={20}/></Link>
+            <div className="navbar-control-wrap navbar-notifications-wrap">
+              <button type="button" className="icon-button" aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} title="Notifications" aria-expanded={notificationsOpen} onClick={() => { showNotifications(); setSearchOpen(false); setProfileMenuOpen(false); setHelpOpen(false); }}>
+                <Bell size={20}/>
+                {unreadCount > 0 && <span className="navbar-badge">{unreadCount > 9 ? "9+" : unreadCount}</span>}
+              </button>
+              {notificationsOpen && (
+                <div className="navbar-popover navbar-notifications-panel">
+                  <div className="navbar-popover-heading"><h2>Notifications</h2><span><Check size={14}/> Read</span></div>
+                  {notifications.length ? notifications.map((post) => (
+                    <Link key={post.id} to={contentTarget(post)} className="navbar-notification-item" onClick={() => setNotificationsOpen(false)}>
+                      <span className="navbar-notification-icon"><Bell size={17}/></span>
+                      <span><strong>{post.author || post.authorName || "A Likeup creator"} {contentLabel(post)}</strong><small>{post.title || post.caption || "Open the latest community update"}</small></span>
+                    </Link>
+                  )) : (
+                    <p className="navbar-search-empty">{contentResult.error || "You’re all caught up. New public posts and videos will appear here."}</p>
+                  )}
+                  {contentResult.error && <p className="navbar-inline-error" role="status">{contentResult.error}</p>}
+                </div>
+              )}
+            </div>
+            <div className="navbar-control-wrap navbar-desktop-action">
+              <button type="button" className="icon-button" aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} title="Toggle theme" onClick={toggleTheme}>
+                {theme === "dark" ? <Sun size={20}/> : <Moon size={20}/>}
+              </button>
+            </div>
+            <div className="navbar-control-wrap navbar-help-wrap">
+              <button type="button" className="icon-button navbar-desktop-action" aria-label="Help" title="Help" aria-expanded={helpOpen} onClick={() => { setHelpOpen((open) => !open); setProfileMenuOpen(false); setSearchOpen(false); setNotificationsOpen(false); }}>
+                <CircleHelp size={20}/>
+              </button>
+            </div>
+            <div className="navbar-control-wrap navbar-profile-wrap">
+              <button type="button" className="nav-user-link navbar-profile-trigger" aria-label="Open profile menu" aria-expanded={profileMenuOpen} onClick={() => { setProfileMenuOpen((open) => !open); setHelpOpen(false); setSearchOpen(false); setNotificationsOpen(false); }}>
+                {user?.profilePhoto ? <img src={user.profilePhoto} alt="" /> : <UserCircle size={21}/>}
+                <span>{user?.name || "Profile"}</span><ChevronDown size={15}/>
+              </button>
+              {profileMenuOpen && (
+                <div className="navbar-popover navbar-profile-menu">
+                  <div className="navbar-menu-user">
+                    {user?.profilePhoto ? <img src={user.profilePhoto} alt=""/> : <UserCircle size={25}/>}
+                    <span><strong>{user?.name || "LikeUp User"}</strong><small>{user?.username ? `@${user.username}` : "Your LikeUp account"}</small></span>
+                  </div>
+                  <Link to="/profile" onClick={() => setProfileMenuOpen(false)}><UserCircle size={16}/> View profile</Link>
+                  <Link to="/create" onClick={() => setProfileMenuOpen(false)}><PlusSquare size={16}/> Create</Link>
+                  <Link to="/chat" onClick={() => setProfileMenuOpen(false)}><MessageCircle size={16}/> Messages</Link>
+                  <Link to="/payments" onClick={() => setProfileMenuOpen(false)}><Compass size={16}/> Payments</Link>
+                  <button type="button" className="navbar-menu-theme" onClick={toggleTheme}>{theme === "dark" ? <Sun size={16}/> : <Moon size={16}/>} Switch to {theme === "dark" ? "light" : "dark"} theme</button>
+                  <button type="button" onClick={() => { setProfileMenuOpen(false); setHelpOpen(true); }}><CircleHelp size={16}/> Help</button>
+                  <button type="button" className="navbar-logout-item" onClick={handleLogout}><LogOut size={16}/> Log out</button>
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <button type="button" className="icon-button navbar-guest-theme" aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} title="Toggle theme" onClick={toggleTheme}>
+              {theme === "dark" ? <Sun size={20}/> : <Moon size={20}/>}
+            </button>
+            <div className="navbar-control-wrap navbar-help-wrap">
+              <button type="button" className="icon-button navbar-guest-help-button" aria-label="Help" title="Help" aria-expanded={helpOpen} onClick={() => { setHelpOpen((open) => !open); setSearchOpen(false); }}>
+                <CircleHelp size={20}/>
+              </button>
+            </div>
+            <Link to="/login" className="nav-auth-button">Login</Link>
+            <Link to="/register" className="nav-auth-button nav-register-button">Register</Link>
+          </>
+        )}
+      </nav>
+      {helpOpen && (
+        <div className="navbar-help-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setHelpOpen(false);
+        }}>
+          <section className="navbar-help-dialog" role="dialog" aria-modal="true" aria-labelledby="navbar-help-title">
+            <button type="button" className="navbar-help-close" aria-label="Close help and about" onClick={() => setHelpOpen(false)}><X size={19}/></button>
+            <span className="navbar-help-mark"><CircleHelp size={23}/></span>
+            <p className="eyebrow">LIKEUP SUPPORT</p>
+            <h2 id="navbar-help-title">Help &amp; About</h2>
+            <p>Likeup is a place to connect, create, and share with your community. Your posts, chats, and demo settings are stored in this browser.</p>
+            <div className="navbar-help-actions">
+              <Link to={isAuthenticated ? "/chat" : "/login"} onClick={() => setHelpOpen(false)}><MessageCircle size={17}/>{isAuthenticated ? "Open messages" : "Sign in to Likeup"}</Link>
+              <Link to="/profile" onClick={() => setHelpOpen(false)}><UserCircle size={17}/> Account and profile</Link>
+            </div>
+            <small>Likeup · Community demo</small>
+          </section>
+        </div>
+      )}
+    </header>
+  );
+}
+
+export default Navbar;

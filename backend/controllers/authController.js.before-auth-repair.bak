@@ -1,0 +1,150 @@
+import User from "../models/User.js";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import crypto from "crypto";
+import mongoose from "mongoose";
+
+const generateToken = (userId) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is missing in .env");
+  }
+
+  return jwt.sign(
+    { id: userId },
+    process.env.JWT_SECRET,
+    { expiresIn: "7d" }
+  );
+};
+
+// REGISTER USER
+export const registerUser = async (req, res) => {
+  try {
+    const { name, username, email, mobile, password } = req.body;
+
+    if (!name || !username || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "All fields are required",
+      });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 8 characters",
+      });
+    }
+
+    const normalizedUsername = username.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const existingUser = await User.findOne({
+      $or: [
+        { email: normalizedEmail },
+        { username: normalizedUsername },
+      ],
+    });
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "Email or username already exists",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const user = await User.create({
+      name: name.trim(),
+      username: normalizedUsername,
+      email: normalizedEmail,
+      mobile,
+      password: hashedPassword,
+    });
+
+    const token = generateToken(user._id);
+
+    return res.status(201).json({
+      success: true,
+      message: "Registration successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        profilePhoto: user.profilePhoto,
+        bio: user.bio,
+      },
+    });
+  } catch (error) {
+    console.error("Register Error:", error);
+
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "Email or username already exists",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Registration failed",
+    });
+  }
+};
+
+// LOGIN USER
+export const loginUser = async (req, res) => {
+  try {
+    const { identifier, password } = req.body ?? {};
+
+    if (typeof identifier !== "string" || typeof password !== "string" || !identifier.trim() || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Email, username, mobile or user ID and password are required",
+      });
+    }
+
+    const normalizedIdentifier = identifier.trim().toLowerCase();
+    const accountCriteria = [
+      { email: normalizedIdentifier },
+      { username: normalizedIdentifier },
+      { mobile: identifier.trim() },
+    ];
+
+    if (mongoose.isValidObjectId(identifier.trim())) {
+      accountCriteria.push({ _id: identifier.trim() });
+    }
+
+    const user = await User.findOne({ $or: accountCriteria }).select("+password");
+    if (!user || !(await bcrypt.compare(password, user.password))) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid login credentials",
+      });
+    }
+
+    const token = generateToken(user._id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Login successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        username: user.username,
+        email: user.email,
+        profilePhoto: user.profilePhoto,
+        bio: user.bio,
+      },
+    });
+  } catch (error) {
+    console.error("Login Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Login failed",
+    });
+  }
+};

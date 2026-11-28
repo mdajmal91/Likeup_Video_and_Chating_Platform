@@ -1,0 +1,39 @@
+﻿import "dotenv/config";
+import http from "http";
+import app from "./app.js";
+import connectDB from "./config/db.js";
+import mongoose from "mongoose";
+
+const DEFAULT_PORT = Number(process.env.PORT || 5000);
+
+const startServer = async () => {
+  try {
+    // Await the DB connection attempt before accepting requests; health reports
+    // database availability separately if the configured database is offline.
+    await connectDB();
+    const server = http.createServer(app);
+
+    server.once("error", (error) => {
+      if (error.code === "EADDRINUSE") {
+        console.error(`Backend startup failed: port ${DEFAULT_PORT} is already in use (EADDRINUSE). Another service is already bound to this port.`);
+      } else {
+        console.error("Backend startup failed:", error);
+      }
+      process.exitCode = 1;
+    });
+
+    server.listen(DEFAULT_PORT, () => {
+      console.log("--------------------------------");
+      console.log("LikeUp Backend Started Successfully");
+      console.log(`Server: http://localhost:${DEFAULT_PORT}`);
+      console.log(`Health: http://localhost:${DEFAULT_PORT}/api/health`);
+      console.log(`MongoDB: ${mongoose.connection.readyState === 1 ? "connected" : "disconnected"}`);
+      console.log("--------------------------------");
+    });
+  } catch (error) {
+    console.error("Server Startup Error:", error.message);
+    process.exit(1);
+  }
+};
+
+startServer();

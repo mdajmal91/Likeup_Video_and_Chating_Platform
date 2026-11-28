@@ -1,0 +1,49 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const tasks = [
+  {
+    name: "backend",
+    cwd: path.join(root, "backend"),
+    script: path.join(root, "backend", "node_modules", "nodemon", "bin", "nodemon.js"),
+    args: ["server.js"],
+  },
+  {
+    name: "frontend",
+    cwd: path.join(root, "frontend"),
+    script: path.join(root, "frontend", "node_modules", "vite", "bin", "vite.js"),
+    args: [],
+  },
+];
+const children = tasks.map(({ name, cwd, script, args }) => {
+  const child = spawn(process.execPath, [script, ...args], {
+    cwd,
+    stdio: "inherit",
+  });
+  child.on("exit", (code) => {
+    if (code && code !== 0) {
+      console.error(`${name} stopped with exit code ${code}.`);
+      shutdown(code);
+    }
+  });
+  child.on("error", (error) => {
+    console.error(`Could not start ${name}: ${error.message}`);
+    shutdown(1);
+  });
+  return child;
+});
+
+let stopping = false;
+function shutdown(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  for (const child of children) {
+    if (!child.killed) child.kill("SIGTERM");
+  }
+  process.exitCode = code;
+}
+
+process.once("SIGINT", () => shutdown());
+process.once("SIGTERM", () => shutdown());

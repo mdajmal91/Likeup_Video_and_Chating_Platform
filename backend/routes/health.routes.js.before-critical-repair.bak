@@ -1,0 +1,16 @@
+import express from "express";
+import mongoose from "mongoose";
+
+const router = express.Router();
+
+router.get("/", (req, res) => {
+  const connected = mongoose.connection.readyState === 1;
+  res.status(200).json({
+    success: true,
+    message: "LikeUp Backend is Running",
+    status: "OK",
+    database: { connected, status: connected ? "connected" : "disconnected" },
+  });
+});
+
+export default router;

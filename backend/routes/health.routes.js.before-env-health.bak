@@ -1,0 +1,39 @@
+import express from "express";
+import mongoose from "mongoose";
+
+const router = express.Router();
+
+const CONNECTION_STATES = ["disconnected", "connected", "connecting", "disconnecting"];
+
+router.get("/", async (req, res) => {
+  const connectionState = mongoose.connection.readyState;
+  let databaseStatus = "disconnected";
+  let databasePing = "failed";
+
+  if (connectionState === 1 && mongoose.connection.db) {
+    try {
+      await mongoose.connection.db.admin().ping();
+      databaseStatus = "connected";
+      databasePing = "ok";
+    } catch (error) {
+      databaseStatus = "unavailable";
+      databasePing = "failed";
+      console.error(`MongoDB health ping failed (${error.code || error.name || "database error"}).`);
+    }
+  }
+
+  const healthy = databaseStatus === "connected";
+  res.status(healthy ? 200 : 503).json({
+    success: healthy,
+    message: healthy ? "LikeUp backend and database are healthy" : "LikeUp database is unavailable",
+    backend: { status: "running" },
+    database: {
+      status: databaseStatus,
+      connectionState,
+      connectionStateName: CONNECTION_STATES[connectionState] || "unknown",
+      ping: databasePing,
+    },
+  });
+});
+
+export default router;

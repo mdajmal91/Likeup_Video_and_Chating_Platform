@@ -1,0 +1,101 @@
+import mongoose from "mongoose";
+
+const postSchema = new mongoose.Schema({
+  author: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+    required: true,
+  },
+  caption: {
+    type: String,
+    trim: true,
+    maxlength: 2000,
+  },
+  postType: {
+    type: String,
+    enum: ["text", "image", "video", "reel", "mixed"],
+    default: "text",
+  },
+  media: [
+    {
+      url: {
+        type: String,
+        required: true,
+      },
+      publicId: {
+        type: String,
+        required: true,
+      },
+      resourceType: {
+        type: String,
+        enum: ["image", "video"],
+        required: true,
+      },
+      format: String,
+      bytes: Number,
+      width: Number,
+      height: Number,
+      duration: Number,
+      thumbnailUrl: String,
+    },
+  ],
+  title: { type: String, trim: true, maxlength: 160, default: "" },
+  category: { type: String, trim: true, maxlength: 80, default: "Entertainment" },
+  location: { type: String, trim: true, maxlength: 120, default: "" },
+  musicName: { type: String, trim: true, maxlength: 120, default: "" },
+  thumbnailUrl: { type: String, default: "" },
+  hashtags: [
+    {
+      type: String,
+      lowercase: true,
+      trim: true,
+    },
+  ],
+  likes: {
+    type: Number,
+    default: 0,
+  },
+  likedBy: [
+    {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+    },
+  ],
+  comments: [
+    {
+      user: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+      },
+      text: {
+        type: String,
+        trim: true,
+        required: true,
+      },
+      createdAt: {
+        type: Date,
+        default: Date.now,
+      },
+    },
+  ],
+  createdAt: {
+    type: Date,
+    default: Date.now,
+  },
+  updatedAt: {
+    type: Date,
+    default: Date.now,
+  },
+  visibility: {
+    type: String,
+    enum: ["public", "followers", "private"],
+    default: "public",
+  },
+});
+
+postSchema.index({ createdAt: -1 });
+postSchema.index({ author: 1 });
+postSchema.index({ postType: 1 });
+postSchema.index({ "hashtags": 1 });
+
+export default mongoose.model("Post", postSchema);

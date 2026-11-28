@@ -1,0 +1,274 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, Navigate, Route, Routes } from "react-router-dom";
+
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import ProtectRoute from "./components/ProtectRoute";
+import Navbar from "./components/Navbar";
+import Sidebar from "./components/Sidebar";
+import BottomNav from "./components/BottomNav";
+import RightSidebar from "./components/RightSidebar";
+import GlobalFeedback from "./components/GlobalFeedback";
+import { notify } from "./utils/feedback";
+
+import Login from "./pages/Login";
+import Register from "./pages/Register";
+import ForgotPassword from "./pages/ForgetPassword";
+import ResetPassword from "./pages/ResetPassword";
+import Home from "./pages/Home";
+import Videos from "./pages/Videos";
+import VideoWatch from "./pages/VideoWatch";
+import Reels from "./pages/Reels";
+import Create from "./pages/Create";
+import Chat from "./pages/Chat";
+import Payments from "./pages/Payments";
+import Profile from "./pages/Profile";
+import Logout from "./pages/Logout";
+import {
+  CONTENT_STORAGE_KEY,
+  loadSharedContent,
+  mergeContentUpdate,
+  normalizeContent,
+  saveSharedContent,
+} from "./utils/contentStorage";
+
+import "./App.css";
+
+const INTERACTION_UPDATE_FIELDS = new Set([
+  "comments",
+  "dislikedBy",
+  "likedBy",
+  "likes",
+  "poll",
+  "savedBy",
+  "views",
+]);
+
+function MainLayout() {
+  const { user, isGuest } = useAuth();
+  const [contentState, setContentState] = useState(() => {
+    try {
+    return { posts: loadSharedContent(), error: "" };
+    } catch (error) {
+    return { posts: [], error: error.message || "Saved content could not be loaded." };
+    }
+  });
+  const posts = contentState.posts;
+  const postsRef = useRef(posts);
+
+  function persistPosts(nextPosts) {
+    const savedPosts = saveSharedContent(nextPosts);
+    postsRef.current = savedPosts;
+    setContentState({ posts: savedPosts, error: "" });
+  }
+
+  useEffect(() => {
+    function syncSharedContent(event) {
+    if (event.key && event.key !== CONTENT_STORAGE_KEY) return;
+    try {
+      const latestPosts = loadSharedContent();
+      postsRef.current = latestPosts;
+      setContentState({ posts: latestPosts, error: "" });
+    } catch (error) {
+      setContentState((current) => ({
+        ...current,
+        error: error.message || "Saved content could not be synchronized.",
+      }));
+    }
+    }
+
+    window.addEventListener("storage", syncSharedContent);
+    return () => window.removeEventListener("storage", syncSharedContent);
+  }, []);
+
+  function addPost(newContent) {
+    if (isGuest || !user?.id) {
+      notify("Sign in or create an account to publish content.");
+      throw new Error("Please sign in to publish content.");
+    }
+    const userId = user?.id ? String(user.id) : "";
+    const content = normalizeContent({
+      ...newContent,
+      userId,
+      authorId: userId,
+    });
+    if (postsRef.current.some((item) => item.id === content.id)) {
+      throw new Error("This content ID already exists. Please try publishing again.");
+    }
+    persistPosts([content, ...postsRef.current]);
+  }
+
+  function updatePost(contentId, updates) {
+    let found = false;
+    const currentUserId = user?.id ? String(user.id) : "";
+    const nextPosts = postsRef.current.map((content) => {
+      if (content.id !== String(contentId)) return content;
+      found = true;
+
+      const ownerId = String(content.authorId || content.userId || "");
+      const containsContentEdits = Object.keys(updates).some(
+        (field) => !INTERACTION_UPDATE_FIELDS.has(field)
+      );
+      if (containsContentEdits && (!currentUserId || ownerId !== currentUserId)) {
+        throw new Error("You can only edit your own content.");
+      }
+
+      return mergeContentUpdate(content, {
+        ...updates,
+        authorId: content.authorId,
+        userId: content.userId,
+      });
+    });
+    if (!found) throw new Error("Content not found. It may have already been deleted.");
+    persistPosts(nextPosts);
+  }
+
+  function deletePost(contentId) {
+    const currentPosts = postsRef.current;
+    const content = currentPosts.find((item) => item.id === String(contentId));
+    if (!content) {
+      throw new Error("Content not found. It may have already been deleted.");
+    }
+
+    const ownerId = String(content.authorId || content.userId || "");
+    const currentUserId = user?.id ? String(user.id) : "";
+    if (!currentUserId || ownerId !== currentUserId) {
+      throw new Error("You can only delete your own content.");
+    }
+
+    const nextPosts = currentPosts.filter((content) => content.id !== String(contentId));
+    persistPosts(nextPosts);
+  }
+
+  return (
+    <div className="app-shell">
+      <Navbar />
+
+      <div className="page-layout">
+        <Sidebar />
+
+        <main className="main-content">
+          {contentState.error && (
+            <div className="auth-message auth-error" role="alert">
+              {contentState.error}
+            </div>
+          )}
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <Home
+                  posts={posts}
+                  user={user}
+                  onAddPost={addPost}
+                  onUpdatePost={updatePost}
+                  onDeletePost={deletePost}
+                />
+              }
+            />
+            <Route
+              path="/videos"
+              element={<Videos posts={posts} user={user} onUpdatePost={updatePost} onDeletePost={deletePost} />}
+            />
+            <Route
+              path="/watch/:id"
+              element={<VideoWatch posts={posts} user={user} onUpdatePost={updatePost} onDeletePost={deletePost} />}
+            />
+            <Route
+              path="/reels"
+              element={<Reels posts={posts} user={user} onUpdatePost={updatePost} onDeletePost={deletePost} />}
+            />
+            <Route element={<ProtectRoute />}>
+              <Route
+                path="/create"
+                element={<Create onAddPost={addPost} user={user} />}
+              />
+              <Route path="/chat" element={<Chat />} />
+              <Route path="/payments" element={<Payments />} />
+              <Route
+                path="/profile"
+                element={
+                  <Profile
+                    posts={posts}
+                    user={user}
+                    onUpdatePost={updatePost}
+                    onDeletePost={deletePost}
+                  />
+                }
+              />
+            </Route>
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </main>
+
+        <RightSidebar posts={posts} user={user} />
+      </div>
+
+      <BottomNav />
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <section className="card page-not-found">
+      <span className="page-not-found-code">404</span>
+      <p className="eyebrow">PAGE NOT FOUND</p>
+      <h1>This page isn’t here</h1>
+      <p className="muted">The link may be incorrect, or the page may have moved.</p>
+      <Link to="/" className="primary-button">Back to Home</Link>
+    </section>
+  );
+}
+
+function AppRoutes() {
+  const { isAuthenticated, isLoading } = useAuth();
+
+  if (isLoading) return <div className="auth-page" role="status">Loading Likeup…</div>;
+
+  return (
+    <Routes>
+      <Route
+        path="/login"
+        element={isAuthenticated ? <Navigate to="/" replace /> : <Login />}
+      />
+      <Route
+        path="/register"
+        element={isAuthenticated ? <Navigate to="/" replace /> : <Register />}
+      />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+
+      <Route path="/*" element={<MainLayout />} />
+
+      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="/logout" element={<Logout />} />
+    </Routes>
+  );
+}
+
+export default function App() {
+  useEffect(() => {
+    let theme = "light";
+    try {
+      theme = localStorage.getItem("likeup_theme") === "dark" ? "dark" : "light";
+    } catch (error) {
+      console.error("Could not read the saved theme preference.", error);
+    }
+
+    document.documentElement.dataset.theme = theme;
+    const syncTheme = (event) => {
+      document.documentElement.dataset.theme = event.detail === "dark" ? "dark" : "light";
+    };
+    window.addEventListener("likeup-theme-change", syncTheme);
+    return () => window.removeEventListener("likeup-theme-change", syncTheme);
+  }, []);
+
+  return (
+    <AuthProvider>
+      <>
+        <AppRoutes />
+        <GlobalFeedback />
+      </>
+    </AuthProvider>
+  );
+}

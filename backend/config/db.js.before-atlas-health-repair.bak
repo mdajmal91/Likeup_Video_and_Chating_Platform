@@ -1,0 +1,31 @@
+import mongoose from "mongoose";
+
+function safeDiagnostic(error) {
+  let message = String(error?.message || error?.name || "unknown database error");
+  if (process.env.MONGO_URI) message = message.split(process.env.MONGO_URI).join("[redacted MongoDB URI]");
+  message = message.replace(/mongodb(?:\+srv)?:\/\/[^@\s]+@/gi, "mongodb://[redacted]@");
+  return message;
+}
+
+mongoose.connection.on("connected", () => console.log("MongoDB connection established."));
+mongoose.connection.on("disconnected", () => console.warn("MongoDB connection disconnected."));
+mongoose.connection.on("error", (error) => console.error(`MongoDB connection error: ${safeDiagnostic(error)}`));
+
+const connectDB = async () => {
+  if (!process.env.MONGO_URI) {
+    console.error("MongoDB connection is not configured (MONGO_URI is missing).");
+    return false;
+  }
+  try {
+    const conn = await mongoose.connect(process.env.MONGO_URI, {
+      serverSelectionTimeoutMS: Number(process.env.MONGO_SERVER_SELECTION_TIMEOUT_MS || 5000),
+    });
+    console.log(`MongoDB Connected: ${conn.connection.host}`);
+    return true;
+  } catch (error) {
+    console.error(`MongoDB connection attempt failed (${error.name || "database error"}): ${safeDiagnostic(error)}`);
+    return false;
+  }
+};
+
+export default connectDB;
