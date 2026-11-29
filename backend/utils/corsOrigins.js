@@ -12,6 +12,7 @@ export function createAllowedOrigins() {
       process.env.FRONTEND_URL || "",
       process.env.RENDER_EXTERNAL_URL || "",
       "https://likeup-video-and-chating-platform.onrender.com",
+      "https://likeup-video-and-chating-platform-1.onrender.com",
     ]
       .map((origin) => origin.trim().replace(/\/+$/, ""))
       .filter(Boolean)

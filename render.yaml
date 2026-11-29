@@ -32,4 +32,8 @@ services:
       # Render also injects RENDER_EXTERNAL_URL automatically, but this
       # explicit entry ensures it is set even before the first deploy resolves.
       - key: CLIENT_URL
-        value: https://likeup-video-and-chating-platform.onrender.com
+        value: https://likeup-video-and-chating-platform-1.onrender.com
+      - key: VITE_API_URL
+        value: ""
+      - key: VITE_MEDIA_URL
+        value: ""

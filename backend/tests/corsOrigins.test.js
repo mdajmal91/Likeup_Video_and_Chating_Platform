@@ -9,13 +9,12 @@ import {
 test("the production SPA origin is allowed for REST and Socket.IO", () => {
   const allowed = createAllowedOrigins();
 
-  assert.equal(
-    isAllowedOrigin(
-      "https://likeup-video-and-chating-platform.onrender.com",
-      allowed
-    ),
-    true
-  );
+  for (const origin of [
+    "https://likeup-video-and-chating-platform.onrender.com",
+    "https://likeup-video-and-chating-platform-1.onrender.com",
+  ]) {
+    assert.equal(isAllowedOrigin(origin, allowed), true);
+  }
 });
 
 test("a configured client URL pattern is shared with Socket.IO", () => {

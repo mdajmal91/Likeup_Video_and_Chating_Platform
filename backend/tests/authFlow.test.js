@@ -185,7 +185,7 @@ test("unrelated media 401 does not look like a session rejection", async () => {
 });
 
 test("CORS allows credentialed requests from the production SPA origin", async () => {
-  const origin = "https://likeup-video-and-chating-platform.onrender.com";
+  const origin = "https://likeup-video-and-chating-platform-1.onrender.com";
   const response = await fetch(`${baseUrl}/api/auth/me`, {
     method: "OPTIONS",
     headers: {

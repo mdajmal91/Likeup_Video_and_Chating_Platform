@@ -50,6 +50,7 @@ async function startServer() {
 
     // Socket.IO
     socketServer = initializeSocket(server);
+    app.locals.io = socketServer;
 
     server.on("error", (error) => {
       startupFailed = true;
