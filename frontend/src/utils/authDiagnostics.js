@@ -38,9 +38,4 @@ export function describeApiError(error) {
   };
 }
 
-export function isSessionRejection(error) {
-  return (
-    error?.response?.status === 401 &&
-    error?.response?.data?.code === "AUTH_REQUIRED"
-  );
-}
+export { isSessionRejection } from "./authSession.js";

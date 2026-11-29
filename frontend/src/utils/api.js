@@ -1,6 +1,7 @@
 import axios from "axios";
 
 import { authLog, describeApiError } from "./authDiagnostics";
+import { isSessionRejection } from "./authSession";
 
 const configuredBase = (import.meta.env.VITE_API_URL || "")
   .trim()
@@ -70,8 +71,7 @@ api.interceptors.response.use(
     // only: AuthContext re-validates with /auth/me before clearing the user, so
     // an unrelated 401 can never log a signed-in user out.
     const shouldRevalidate =
-      status === 401 &&
-      payload.code === "AUTH_REQUIRED" &&
+      isSessionRejection(error) &&
       !isSessionEndpoint(error.config) &&
       typeof window !== "undefined";
 

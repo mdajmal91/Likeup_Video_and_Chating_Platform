@@ -6,6 +6,10 @@ import ChatMessage from "../models/ChatMessage.js";
 import Group from "../models/Group.js";
 import GroupMessage from "../models/GroupMessage.js";
 import Call from "../models/Call.js";
+import {
+  createAllowedOrigins,
+  isAllowedOrigin,
+} from "../utils/corsOrigins.js";
 
 const userSockets = new Map(); // userId -> Set(socketId)
 const userRooms = new Map(); // socketId -> Set(roomNames)
@@ -84,20 +88,11 @@ export function getIO() {
 }
 
 export function initializeSocket(server) {
-  const allowedOrigins = new Set([
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:5001",
-    "http://127.0.0.1:5001",
-    ...(process.env.CLIENT_URLS || "").split(","),
-    process.env.CLIENT_URL || "",
-    process.env.FRONTEND_URL || "",
-    process.env.RENDER_EXTERNAL_URL || "",
-  ].map((origin) => origin.trim()).filter(Boolean));
+  const allowedOrigins = createAllowedOrigins();
   const io = new Server(server, {
     cors: {
       origin(origin, callback) {
-        if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+        if (isAllowedOrigin(origin, allowedOrigins)) return callback(null, true);
         return callback(new Error("Socket origin is not allowed."));
       },
       methods: ["GET", "POST"],

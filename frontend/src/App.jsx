@@ -297,18 +297,17 @@ function NotFound() {
 }
 
 function AppRoutes() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isLoading } = useAuth();
+
+  const guestRoute = (element) => {
+    if (isLoading) return null;
+    return isAuthenticated ? <Navigate to="/" replace /> : element;
+  };
 
   return (
     <Routes>
-      <Route
-        path="/login"
-        element={isAuthenticated ? <Navigate to="/" replace /> : <Login />}
-      />
-      <Route
-        path="/register"
-        element={isAuthenticated ? <Navigate to="/" replace /> : <Register />}
-      />
+      <Route path="/login" element={guestRoute(<Login />)} />
+      <Route path="/register" element={guestRoute(<Register />)} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 

@@ -11,11 +11,15 @@ import {
 import api from "../utils/api";
 import { resolveMediaUrl } from "../utils/media";
 import { authLog, describeApiError } from "../utils/authDiagnostics";
+import {
+  clearGuestSession,
+  clearLegacyAuth,
+  isStaleSessionResult,
+  readGuestSession,
+  saveGuestSession,
+} from "../utils/authSession";
 
 const AuthContext = createContext(null);
-
-const GUEST_SESSION_KEY = "likeup_guest_profile";
-const GUEST_FLAG_KEY = "likeup_guest";
 
 export const AUTH_REQUIRED_EVENT = "likeup-auth-required";
 
@@ -26,14 +30,28 @@ const IGNORED_VERIFICATION = Symbol("ignored-verification");
 // Returned when the re-check itself could not complete (offline, database down).
 const UNVERIFIED_SESSION = Symbol("unverified-session");
 
-// Both the initial session check and the "is this really gone?" re-check share
-// one in-flight request so a burst of 401s cannot stampede /auth/me.
+// A session request is tagged with the credential revision that started it.
+// A login, register, logout or guest action moves the revision forward, so a
+// stale response can never overwrite the newer credential state.
+let credentialRevision = 0;
 let currentUserRequest = null;
+
+function bumpCredentialRevision() {
+  credentialRevision += 1;
+  return credentialRevision;
+}
 
 function requestCurrentUser() {
   if (!currentUserRequest) {
+    const revision = credentialRevision;
+
     currentUserRequest = api
       .get("/auth/me")
+      .then((response) => ({ response, revision }))
+      .catch((error) => {
+        error.authRevision = revision;
+        throw error;
+      })
       .finally(() => {
         currentUserRequest = null;
       });
@@ -42,41 +60,16 @@ function requestCurrentUser() {
   return currentUserRequest;
 }
 
+function staleResult(expectedRevision, resultRevision) {
+  return isStaleSessionResult({
+    expectedRevision,
+    resultRevision,
+    currentRevision: credentialRevision,
+  });
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export const useAuth = () => useContext(AuthContext);
-
-function readGuestSession() {
-  try {
-    if (localStorage.getItem(GUEST_FLAG_KEY) !== "true") {
-      return null;
-    }
-
-    const guest = JSON.parse(
-      sessionStorage.getItem(GUEST_SESSION_KEY) || "null"
-    );
-
-    return guest?.isGuest
-      ? guest
-      : {
-          id: null,
-          name: "Guest",
-          username: "guest",
-          profilePhoto: "",
-          isGuest: true,
-        };
-  } catch {
-    return null;
-  }
-}
-
-function clearLegacyAuth() {
-  try {
-    localStorage.removeItem("likeup_token");
-    localStorage.removeItem("likeup_user");
-  } catch {
-    // Server cookie authentication is used.
-  }
-}
 
 function withResolvedProfilePhoto(user) {
   return {
@@ -88,13 +81,7 @@ function withResolvedProfilePhoto(user) {
 }
 
 function saveAuthenticatedUser(user) {
-  try {
-    sessionStorage.removeItem(GUEST_SESSION_KEY);
-    localStorage.removeItem(GUEST_FLAG_KEY);
-  } catch {
-    // Optional storage cleanup.
-  }
-
+  clearGuestSession();
   clearLegacyAuth();
 
   return {
@@ -108,18 +95,10 @@ export function AuthProvider({ children }) {
   const [isLoading, setIsLoading] = useState(true);
   const [loading, setLoading] = useState(false);
   const [loginPrompt, setLoginPrompt] = useState(null);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
 
-  // Bumped on every deliberate credential change (login, register, logout,
-  // guest). Any in-flight session check compares against it and discards its
-  // result when the revision moved, so a slow /auth/me can never undo a login.
-  const sessionRevision = useRef(0);
   const verifyRequest = useRef(null);
   const loginRequest = useRef(null);
-
-  const bumpRevision = useCallback(() => {
-    sessionRevision.current += 1;
-    return sessionRevision.current;
-  }, []);
 
   const openLoginModal = useCallback(
     (reason = "Sign in to continue", redirectTo = "") => {
@@ -142,30 +121,36 @@ export function AuthProvider({ children }) {
   const verifySession = useCallback(async () => {
     if (verifyRequest.current) return verifyRequest.current;
 
-    const revision = sessionRevision.current;
+    const revision = credentialRevision;
 
     const request = requestCurrentUser()
-      .then(({ data }) => {
-        if (sessionRevision.current !== revision) return IGNORED_VERIFICATION;
+      .then(({ response, revision: resultRevision }) => {
+        if (staleResult(revision, resultRevision))
+          return IGNORED_VERIFICATION;
 
-        if (!data?.user?.id) {
+        setSessionUnavailable(false);
+
+        if (!response.data?.user?.id) {
           return null;
         }
 
-        const authenticatedUser = saveAuthenticatedUser(data.user);
+        const authenticatedUser = saveAuthenticatedUser(response.data.user);
         setUser(authenticatedUser);
 
         return authenticatedUser;
       })
       .catch((error) => {
-        if (sessionRevision.current !== revision) return IGNORED_VERIFICATION;
+        if (staleResult(revision, error.authRevision))
+          return IGNORED_VERIFICATION;
 
         if (error.response?.status === 401) {
           authLog("session_verify_rejected", describeApiError(error));
+          setSessionUnavailable(false);
           return null;
         }
 
         // Network failure or database outage: the session is unknown, not dead.
+        setSessionUnavailable(true);
         throw error;
       })
       .finally(() => {
@@ -195,15 +180,18 @@ export function AuthProvider({ children }) {
         return UNVERIFIED_SESSION;
       });
 
-      if (verified === UNVERIFIED_SESSION) return;
-
-      if (verified === IGNORED_VERIFICATION || verified) {
-        // The session is healthy, or a newer credential action already decided
-        // the outcome; the 401 came from something else.
-        setLoginPrompt(null);
+      if (verified === UNVERIFIED_SESSION) {
+        setSessionUnavailable(true);
         return;
       }
 
+      if (verified === IGNORED_VERIFICATION || verified) {
+        // The session is healthy, or a newer credential action already decided
+        // the outcome. Do not touch a prompt the user may have opened since.
+        return;
+      }
+
+      setSessionUnavailable(false);
       setUser(readGuestSession());
       openLoginModal(
         detail.reason || "Your session expired. Please sign in again.",
@@ -221,7 +209,7 @@ export function AuthProvider({ children }) {
   // Initial session check (runs once, survives StrictMode double-mount).
   useEffect(() => {
     let active = true;
-    const revision = sessionRevision.current;
+    const revision = credentialRevision;
     const guest = readGuestSession();
 
     clearLegacyAuth();
@@ -232,30 +220,35 @@ export function AuthProvider({ children }) {
     });
 
     requestCurrentUser()
-      .then(({ data }) => {
-        if (!active || sessionRevision.current !== revision) return;
+      .then(({ response, revision: resultRevision }) => {
+        if (!active || staleResult(revision, resultRevision)) return;
 
-        if (!data?.user?.id) {
+        setSessionUnavailable(false);
+
+        if (!response.data?.user?.id) {
           authLog("session_check_anonymous", {});
           setUser(guest);
           return;
         }
 
         authLog("session_check_authenticated", {});
-        setUser(saveAuthenticatedUser(data.user));
+        setUser(saveAuthenticatedUser(response.data.user));
       })
       .catch((error) => {
-        if (!active || sessionRevision.current !== revision) return;
+        if (!active || staleResult(revision, error.authRevision)) return;
 
         if (error.response?.status === 401) {
           authLog("session_check_rejected", describeApiError(error));
+          setSessionUnavailable(false);
           setUser(guest);
           return;
         }
 
-        // Server or database hiccup: keep whatever in-memory state we have
-        // instead of flashing the login modal.
+        // Server or database hiccup: the session is unknown, not anonymous.
+        // Keep the in-memory state and let protected routes retry instead of
+        // flashing the login modal.
         authLog("session_check_unavailable", describeApiError(error));
+        setSessionUnavailable(true);
         setUser((current) => current || guest);
       })
       .finally(() => {
@@ -286,7 +279,8 @@ export function AuthProvider({ children }) {
             throw new Error("Login response did not contain user data.");
           }
 
-          bumpRevision();
+          bumpCredentialRevision();
+          setSessionUnavailable(false);
 
           const authenticatedUser = saveAuthenticatedUser(response.data.user);
 
@@ -308,7 +302,7 @@ export function AuthProvider({ children }) {
 
       return request;
     },
-    [bumpRevision]
+    []
   );
 
   // Register
@@ -330,7 +324,8 @@ export function AuthProvider({ children }) {
           throw new Error("Registration response did not contain user data.");
         }
 
-        bumpRevision();
+        bumpCredentialRevision();
+        setSessionUnavailable(false);
 
         const authenticatedUser = saveAuthenticatedUser(response.data.user);
 
@@ -346,7 +341,7 @@ export function AuthProvider({ children }) {
         setLoading(false);
       }
     },
-    [bumpRevision]
+    []
   );
 
   // Logout
@@ -362,15 +357,10 @@ export function AuthProvider({ children }) {
     } catch (error) {
       requestError = error;
     } finally {
-      bumpRevision();
+      bumpCredentialRevision();
+      setSessionUnavailable(false);
 
-      try {
-        sessionStorage.removeItem(GUEST_SESSION_KEY);
-        localStorage.removeItem(GUEST_FLAG_KEY);
-      } catch {
-        // Optional storage cleanup.
-      }
-
+      clearGuestSession();
       clearLegacyAuth();
       authLog("logout", { serverConfirmed: !requestError });
       setUser(null);
@@ -381,38 +371,21 @@ export function AuthProvider({ children }) {
     if (requestError) {
       throw requestError;
     }
-  }, [bumpRevision, user]);
+  }, [user]);
 
   // Guest mode
   const continueAsGuest = useCallback(() => {
-    const guest = {
-      id: null,
-      name: "Guest",
-      username: "guest",
-      email: "",
-      profilePhoto: "",
-      isGuest: true,
-    };
-
     clearLegacyAuth();
 
-    try {
-      localStorage.setItem(GUEST_FLAG_KEY, "true");
+    const guest = saveGuestSession();
 
-      sessionStorage.setItem(
-        GUEST_SESSION_KEY,
-        JSON.stringify(guest)
-      );
-    } catch {
-      // In-memory guest session is still usable.
-    }
-
-    bumpRevision();
+    bumpCredentialRevision();
+    setSessionUnavailable(false);
     setUser(guest);
     setLoginPrompt(null);
 
     return guest;
-  }, [bumpRevision]);
+  }, []);
 
   // Update profile
   const updateProfile = useCallback(async (updates) => {
@@ -435,13 +408,19 @@ export function AuthProvider({ children }) {
   const refreshUser = useCallback(async () => {
     clearLegacyAuth();
 
-    const authenticatedUser = await verifySession();
+    let authenticatedUser;
 
-    if (
-      !authenticatedUser ||
-      authenticatedUser === IGNORED_VERIFICATION ||
-      authenticatedUser === UNVERIFIED_SESSION
-    ) {
+    try {
+      authenticatedUser = await verifySession();
+    } catch (error) {
+      setSessionUnavailable(true);
+      throw error;
+    }
+
+    // A newer login/logout/guest action already decided the outcome.
+    if (authenticatedUser === IGNORED_VERIFICATION) return undefined;
+
+    if (!authenticatedUser) {
       setUser(readGuestSession());
       throw new Error("You are not signed in.");
     }
@@ -459,6 +438,7 @@ export function AuthProvider({ children }) {
       isAuthenticated,
       isLoading,
       loading,
+      sessionUnavailable,
       isGuest,
       openLoginModal,
       closeLoginModal,
@@ -475,6 +455,7 @@ export function AuthProvider({ children }) {
       isAuthenticated,
       isLoading,
       loading,
+      sessionUnavailable,
       isGuest,
       openLoginModal,
       closeLoginModal,

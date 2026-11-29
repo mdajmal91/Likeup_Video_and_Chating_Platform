@@ -12,6 +12,10 @@ import {
   buildContentSecurityPolicy,
   inlineScriptHashes,
 } from "./utils/clientCsp.js";
+import {
+  createAllowedOrigins,
+  isAllowedOrigin,
+} from "./utils/corsOrigins.js";
 import authRoutes from "./routes/authRoutes.js";
 import postRoutes from "./routes/postRoutes.js";
 import uploadRoutes from "./routes/uploadRoutes.js";
@@ -76,44 +80,13 @@ const uploadDirectory = process.env.UPLOAD_DIR
 fs.mkdirSync(uploadDirectory, { recursive: true });
 
 // CORS configuration
-const allowedOrigins = new Set(
-  [
-    "http://localhost:5001",
-    "http://localhost:5173",
-    "http://127.0.0.1:5001",
-    "http://127.0.0.1:5173",
-    ...(process.env.CLIENT_URLS || "").split(","),
-    process.env.CLIENT_URL || "",
-    process.env.RENDER_EXTERNAL_URL || "",
-    "https://likeup-video-and-chating-platform.onrender.com",
-  ]
-    .map((origin) => origin.trim())
-    .filter(Boolean)
-);
-
-const clientUrlPattern = process.env.CLIENT_URL_PATTERN
-  ? new RegExp(process.env.CLIENT_URL_PATTERN)
-  : null;
-
-function isAllowedOrigin(origin) {
-  if (!origin) return true;
-
-  if (allowedOrigins.has(origin)) return true;
-
-  if (/^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin))
-    return true;
-
-  if (clientUrlPattern && clientUrlPattern.test(origin))
-    return true;
-
-  return false;
-}
+const allowedOrigins = createAllowedOrigins();
 
 // CORS
 app.use(
   cors({
     origin(origin, callback) {
-      if (isAllowedOrigin(origin))
+      if (isAllowedOrigin(origin, allowedOrigins))
         return callback(null, true);
 
       return callback(new Error("Origin is not allowed by CORS."));

@@ -36,9 +36,9 @@ router.get("/media/video/:id/stream", async (req, res) => {
   if (mongoose.connection.readyState !== 1) return res.status(503).json({ success: false, message: "Database unavailable." });
   let claims;
   try { claims = jwt.verify(req.query.token || "", process.env.JWT_SECRET); }
-  catch { return res.status(401).json({ code: "AUTH_REQUIRED", success: false, message: "Login to watch this video." }); }
+  catch { return res.status(401).json({ code: "MEDIA_TOKEN_REQUIRED", success: false, message: "Login to watch this video." }); }
   if (claims.purpose !== "video-stream" || claims.mediaId !== req.params.id || !claims.uid) {
-    return res.status(401).json({ code: "AUTH_REQUIRED", success: false, message: "This video link has expired. Sign in again." });
+    return res.status(401).json({ code: "MEDIA_TOKEN_REQUIRED", success: false, message: "This video link has expired. Sign in again." });
   }
   try {
     const post = await Post.findOne({ _id: req.params.id, postType: { $in: ["video", "reel"] }, visibility: "public" }).select("media").lean();
