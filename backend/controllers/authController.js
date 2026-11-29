@@ -78,7 +78,10 @@ function sendSession(req, res, user, rememberMe = true) {
 
   setSessionCookie(req, res, token, rememberMe !== false);
 
-  return sessionCookieOptions(req, rememberMe !== false);
+  return {
+    token,
+    cookie: sessionCookieOptions(req, rememberMe !== false),
+  };
 }
 
 // REGISTER
@@ -173,17 +176,21 @@ export const registerUser = async (req, res) => {
       profilePhoto: profilePhoto || "",
     });
 
-    const cookie = sendSession(req, res, user, true);
+    const session = sendSession(req, res, user, true);
 
     logAuthEvent(req, "auth_register_success", {
       userId: String(user._id),
-      sessionCookie: { sameSite: cookie.sameSite, secure: cookie.secure },
+      sessionCookie: {
+        sameSite: session.cookie.sameSite,
+        secure: session.cookie.secure,
+      },
     });
 
     return res.status(201).json({
       success: true,
       message: "Registration successful.",
       user: safeUser(user),
+      token: session.token,
     });
   } catch (error) {
     if (databaseUnavailable(res)) return;
@@ -276,18 +283,22 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    const cookie = sendSession(req, res, user, rememberMe !== false);
+    const session = sendSession(req, res, user, rememberMe !== false);
 
     logAuthEvent(req, "auth_login_success", {
       userId: String(user._id),
       rememberMe: rememberMe !== false,
-      sessionCookie: { sameSite: cookie.sameSite, secure: cookie.secure },
+      sessionCookie: {
+        sameSite: session.cookie.sameSite,
+        secure: session.cookie.secure,
+      },
     });
 
     return res.json({
       success: true,
       message: "Login successful.",
       user: safeUser(user),
+      token: session.token,
     });
   } catch (error) {
     if (databaseUnavailable(res)) return;

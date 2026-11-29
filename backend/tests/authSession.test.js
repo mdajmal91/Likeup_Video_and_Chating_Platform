@@ -91,7 +91,7 @@ async function runRequireAuth(req, res) {
   return { nextCalled };
 }
 
-test("same-site request uses SameSite=Lax and no third-party blocking", () => {
+test("non-production cookies use SameSite=Lax without Secure", () => {
   const req = makeRequest({
     origin: "https://likeup.example.com",
     forwardedProto: "https",
@@ -102,25 +102,31 @@ test("same-site request uses SameSite=Lax and no third-party blocking", () => {
   const options = sessionCookieOptions(req, true);
 
   assert.equal(options.sameSite, "lax");
-  assert.equal(options.secure, true);
+  assert.equal(options.secure, false);
   assert.equal(options.httpOnly, true);
   assert.equal(options.path, "/");
   assert.equal(options.maxAge, SESSION_AGE_MS);
 });
 
-test("cross-site request falls back to SameSite=None; Secure", () => {
-  const req = makeRequest({
-    hostname: "likeup-api.onrender.com",
-    origin: "https://likeup-frontend.example.net",
-    forwardedProto: "https",
-  });
+test("production cookies use SameSite=None; Secure regardless of request origin", () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
 
-  assert.equal(isSameSiteRequest(req), false);
+  try {
+    const req = makeRequest({
+      hostname: "likeup-api.onrender.com",
+      origin: "https://likeup-frontend.example.net",
+    });
 
-  const options = sessionCookieOptions(req, true);
+    const options = sessionCookieOptions(req, true);
 
-  assert.equal(options.sameSite, "none");
-  assert.equal(options.secure, true);
+    assert.equal(options.sameSite, "none");
+    assert.equal(options.secure, true);
+    assert.equal(options.maxAge, SESSION_AGE_MS);
+  } finally {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+  }
 });
 
 test("localhost development keeps a working SameSite=Lax cookie over http", () => {
@@ -135,7 +141,7 @@ test("localhost development keeps a working SameSite=Lax cookie over http", () =
 
   assert.equal(options.sameSite, "lax");
   assert.equal(options.secure, false);
-  assert.equal(options.maxAge, undefined);
+  assert.equal(options.maxAge, SESSION_AGE_MS);
 });
 
 test("SESSION_COOKIE_SAMESITE overrides automatic detection", () => {
@@ -175,7 +181,7 @@ test("clearing the cookie mirrors the attributes used to set it", () => {
   assert.equal(clearOptions.path, setOptions.path);
 });
 
-test("the session token is read from the cookie, then the bearer header", () => {
+test("the session token is read from the bearer header, then the cookie", () => {
   assert.equal(readSessionToken(makeRequest()), null);
 
   assert.equal(
@@ -185,6 +191,16 @@ test("the session token is read from the cookie, then the bearer header", () => 
 
   assert.equal(
     readSessionToken(makeRequest({ authorization: "Bearer header-token" })),
+    "header-token"
+  );
+
+  assert.equal(
+    readSessionToken(
+      makeRequest({
+        cookies: { likeup_session: "cookie-token" },
+        authorization: "Bearer header-token",
+      })
+    ),
     "header-token"
   );
 

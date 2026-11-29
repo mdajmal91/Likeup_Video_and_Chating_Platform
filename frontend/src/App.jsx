@@ -82,7 +82,7 @@ async function fetchFeedWithRetry(signal) {
 }
 
 function MainLayout() {
-  const { user, isGuest } = useAuth();
+  const { user, isGuest, isLoading } = useAuth();
   const [contentState, setContentState] = useState({ posts: [], error: "" });
   const [feedRetryCount, setFeedRetryCount] = useState(0);
   const [feedSyncing, setFeedSyncing] = useState(false);
@@ -96,6 +96,8 @@ function MainLayout() {
   }
 
   useEffect(() => {
+    if (isLoading) return undefined;
+
     let active = true;
     const controller = new AbortController();
     fetchFeedWithRetry(controller.signal)
@@ -113,7 +115,7 @@ function MainLayout() {
         }
       });
     return () => { active = false; controller.abort(); };
-  }, [feedRetryCount]);
+  }, [feedRetryCount, isLoading]);
 
   useEffect(() => {
     const refetch = () => {
@@ -299,8 +301,17 @@ function NotFound() {
 function AppRoutes() {
   const { isAuthenticated, isLoading } = useAuth();
 
+  if (isLoading) {
+    return (
+      <div className="auth-page" role="status" aria-live="polite">
+        <div className="auth-card">
+          <p className="muted">Checking your session…</p>
+        </div>
+      </div>
+    );
+  }
+
   const guestRoute = (element) => {
-    if (isLoading) return null;
     return isAuthenticated ? <Navigate to="/" replace /> : element;
   };
 

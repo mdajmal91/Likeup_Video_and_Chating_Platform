@@ -63,25 +63,26 @@ export function isSameSiteRequest(req) {
 }
 
 function resolveSameSite(req) {
+  if (process.env.NODE_ENV === "production") return "none";
+
   const configured = String(process.env.SESSION_COOKIE_SAMESITE || "")
     .trim()
     .toLowerCase();
 
   if (ALLOWED_SAMESITE.has(configured)) return configured;
 
-  return isSameSiteRequest(req) ? "lax" : "none";
+  return "lax";
 }
 
-export function sessionCookieOptions(req, rememberMe = false) {
-  const sameSite = resolveSameSite(req);
-  const secure = sameSite === "none" ? true : isSecureRequest(req);
+export function sessionCookieOptions(req, rememberMe = true) {
+  const production = process.env.NODE_ENV === "production";
 
   return {
     httpOnly: true,
-    secure,
-    sameSite,
+    secure: production,
+    sameSite: production ? "none" : resolveSameSite(req),
     path: "/",
-    ...(rememberMe ? { maxAge: SESSION_AGE_MS } : {}),
+    maxAge: SESSION_AGE_MS,
   };
 }
 
@@ -100,10 +101,13 @@ export function clearSessionCookie(req, res) {
 }
 
 export function readSessionToken(req) {
-  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
-  const bearerToken = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  const bearerToken = req.headers.authorization
+    ?.match(/^Bearer\s+(.+)$/i)?.[1]
+    ?.trim();
 
-  return cookieToken || bearerToken || null;
+  const cookieToken = req.cookies?.[SESSION_COOKIE_NAME];
+
+  return bearerToken || cookieToken || null;
 }
 
 export function hasSessionCookie(req) {

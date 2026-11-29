@@ -15,7 +15,7 @@ const AUTH_DEBUG_ENABLED =
 
 // Safe, non-sensitive authentication diagnostics for the browser console.
 // Only status codes, route names, origins and reasons are ever printed.
-// The session JWT lives in an httpOnly cookie and is never readable here.
+// Token values are never included in these logs.
 export function authLog(event, details = {}) {
   if (!AUTH_DEBUG_ENABLED) return;
 

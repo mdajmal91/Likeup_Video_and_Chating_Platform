@@ -95,7 +95,7 @@ export function initializeSocket(server) {
         if (isAllowedOrigin(origin, allowedOrigins)) return callback(null, true);
         return callback(new Error("Socket origin is not allowed."));
       },
-      methods: ["GET", "POST"],
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       credentials: true,
     },
   });
@@ -119,11 +119,12 @@ export function initializeSocket(server) {
 
       if (!process.env.JWT_SECRET) return next(new Error("Authentication is not configured"));
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (!decoded?.id) return next(new Error("Invalid token"));
       const user = await User.findById(decoded.id).select("-password");
       if (!user) {
         return next(new Error("User not found"));
       }
-      if ((user.tokenVersion || 0) !== (decoded.version || 0)) {
+      if (Number(user.tokenVersion || 0) !== Number(decoded.version || 0)) {
         return next(new Error("Session expired"));
       }
 

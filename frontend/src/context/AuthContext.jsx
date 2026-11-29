@@ -8,13 +8,16 @@ import {
   useState,
 } from "react";
 
-import api from "../utils/api";
+import api, {
+  clearAccessToken,
+  setAccessToken,
+  TOKEN_EXPIRED_EVENT,
+} from "../utils/api";
 import { resolveMediaUrl } from "../utils/media";
 import { authLog, describeApiError } from "../utils/authDiagnostics";
 import {
   clearGuestSession,
   clearLegacyAuth,
-  isStaleAuthRequiredEvent,
   isStaleSessionResult,
   readGuestSession,
   saveGuestSession,
@@ -22,25 +25,18 @@ import {
 
 const AuthContext = createContext(null);
 
-export const AUTH_REQUIRED_EVENT = "likeup-auth-required";
-
 // Returned by verifySession when a login/logout/guest action happened while the
 // request was in flight. The answer is stale, so callers must ignore it.
 const IGNORED_VERIFICATION = Symbol("ignored-verification");
-
-// Returned when the re-check itself could not complete (offline, database down).
-const UNVERIFIED_SESSION = Symbol("unverified-session");
 
 // A session request is tagged with the credential revision that started it.
 // A login, register, logout or guest action moves the revision forward, so a
 // stale response can never overwrite the newer credential state.
 let credentialRevision = 0;
-let lastCredentialChangeAt = 0;
 let currentUserRequest = null;
 
 function bumpCredentialRevision() {
   credentialRevision += 1;
-  lastCredentialChangeAt = Date.now();
   return credentialRevision;
 }
 
@@ -91,6 +87,17 @@ function saveAuthenticatedUser(user) {
     ...withResolvedProfilePhoto(user),
     isGuest: false,
   };
+}
+
+function storeTokenFromResponse(data) {
+  const token = String(data?.token || "").trim();
+
+  if (!token) {
+    throw new Error("Sign-in response did not contain an access token.");
+  }
+
+  setAccessToken(token);
+  return token;
 }
 
 export function AuthProvider({ children }) {
@@ -165,61 +172,19 @@ export function AuthProvider({ children }) {
     return request;
   }, []);
 
-  // A protected request reported 401. That is a *suspicion*: confirm it before
-  // touching the user, otherwise one unrelated failure signs the user out.
   useEffect(() => {
-    const handleAuthRequired = async (event) => {
-      const detail = event.detail || {};
-
-      authLog("auth_required_event", {
-        suspect: Boolean(detail.suspect),
-        serverReason: detail.serverReason || "",
-        path: window.location.pathname,
-      });
-
-      if (
-        isStaleAuthRequiredEvent({
-          startedAt: detail.startedAt,
-          credentialChangedAt: lastCredentialChangeAt,
-        })
-      ) {
-        authLog("stale_auth_required_ignored", {
-          serverReason: detail.serverReason || "",
-        });
-        return;
-      }
-
-      const verified = await verifySession().catch((error) => {
-        // Offline or the database is down: the session is unknown, not dead.
-        authLog("session_unverified", describeApiError(error));
-        return UNVERIFIED_SESSION;
-      });
-
-      if (verified === UNVERIFIED_SESSION) {
-        setSessionUnavailable(true);
-        return;
-      }
-
-      if (verified === IGNORED_VERIFICATION || verified) {
-        // The session is healthy, or a newer credential action already decided
-        // the outcome. Do not touch a prompt the user may have opened since.
-        return;
-      }
-
+    const handleTokenExpired = () => {
+      authLog("token_expired", {});
       setSessionUnavailable(false);
-      setUser(readGuestSession());
-      openLoginModal(
-        detail.reason || "Your session expired. Please sign in again.",
-        detail.redirectTo
-      );
+      setUser(null);
     };
 
-    window.addEventListener(AUTH_REQUIRED_EVENT, handleAuthRequired);
+    window.addEventListener(TOKEN_EXPIRED_EVENT, handleTokenExpired);
 
     return () => {
-      window.removeEventListener(AUTH_REQUIRED_EVENT, handleAuthRequired);
+      window.removeEventListener(TOKEN_EXPIRED_EVENT, handleTokenExpired);
     };
-  }, [openLoginModal, verifySession]);
+  }, []);
 
   // Initial session check (runs once, survives StrictMode double-mount).
   useEffect(() => {
@@ -254,8 +219,9 @@ export function AuthProvider({ children }) {
 
         if (error.response?.status === 401) {
           authLog("session_check_rejected", describeApiError(error));
+          clearAccessToken();
           setSessionUnavailable(false);
-          setUser(guest);
+          setUser(null);
           return;
         }
 
@@ -294,6 +260,7 @@ export function AuthProvider({ children }) {
             throw new Error("Login response did not contain user data.");
           }
 
+          storeTokenFromResponse(response.data);
           bumpCredentialRevision();
           setSessionUnavailable(false);
 
@@ -339,6 +306,7 @@ export function AuthProvider({ children }) {
           throw new Error("Registration response did not contain user data.");
         }
 
+        storeTokenFromResponse(response.data);
         bumpCredentialRevision();
         setSessionUnavailable(false);
 
@@ -375,6 +343,7 @@ export function AuthProvider({ children }) {
       bumpCredentialRevision();
       setSessionUnavailable(false);
 
+      clearAccessToken();
       clearGuestSession();
       clearLegacyAuth();
       authLog("logout", { serverConfirmed: !requestError });
@@ -390,6 +359,7 @@ export function AuthProvider({ children }) {
 
   // Guest mode
   const continueAsGuest = useCallback(() => {
+    clearAccessToken();
     clearLegacyAuth();
 
     const guest = saveGuestSession();

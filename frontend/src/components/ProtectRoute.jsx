@@ -61,5 +61,5 @@ export default function ProtectRoute({ reason = "Sign in to continue" }) {
     );
   }
 
-  return <Outlet />;
+  return null;
 }

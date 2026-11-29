@@ -14,6 +14,7 @@ import {
   WalletCards,
 } from "lucide-react";
 import api from "../utils/api";
+import { useAuth } from "../context/AuthContext";
 import useFollow from "../hooks/useFollow";
 
 function countLikes(post) {
@@ -54,9 +55,12 @@ function RightSidebar({ posts = [], user }) {
   const [accounts, setAccounts] = useState([]);
   const [accountError, setAccountError] = useState("");
   const [followError, setFollowError] = useState("");
+  const { isAuthenticated, isLoading } = useAuth();
   const { followingIds, requestedIds, toggleFollow } = useFollow(user?.id, user?.following || []);
 
   useEffect(() => {
+    if (isLoading || !isAuthenticated) return undefined;
+
     let active = true;
     api.get("/chat/users")
       .then(({ data }) => {
@@ -64,8 +68,16 @@ function RightSidebar({ posts = [], user }) {
       })
       .catch((error) => { if (active) setAccountError(error.message || "Suggested accounts could not be loaded."); });
     return () => { active = false; };
-  }, []);
-  const suggestions = accounts
+  }, [isAuthenticated, isLoading]);
+
+  const availableAccounts = useMemo(
+    () => (isAuthenticated ? accounts : []),
+    [accounts, isAuthenticated]
+  );
+
+  const visibleAccountError = isAuthenticated ? accountError : "";
+
+  const suggestions = availableAccounts
     .filter((account) => String(account.id) !== String(user?.id) && !followingIds.has(String(account.id)))
     .slice(0, 4);
 
@@ -111,14 +123,17 @@ function RightSidebar({ posts = [], user }) {
     return [...creatorStats.values()]
       .map((stats) => ({
         ...stats,
-        account: accounts.find((account) => String(account.id) === stats.id),
+        account: availableAccounts.find((account) => String(account.id) === stats.id),
       }))
       .filter(({ account }) => account)
       .sort((a, b) => b.engagement - a.engagement)
       .slice(0, 3);
-  }, [accounts, posts]);
+  }, [availableAccounts, posts]);
 
-  const birthdays = useMemo(() => getUpcomingBirthdays(accounts), [accounts]);
+  const birthdays = useMemo(
+    () => getUpcomingBirthdays(availableAccounts),
+    [availableAccounts]
+  );
 
   async function followCreator(account) {
     setFollowError("");
@@ -133,8 +148,8 @@ function RightSidebar({ posts = [], user }) {
     <aside className="right-sidebar" aria-label="Community discovery">
       <section className="card">
         <h3>Suggested Friends</h3>
-        {accountError && <p className="right-sidebar-error" role="alert">{accountError}</p>}
-        {!accountError && suggestions.length === 0 && (
+        {visibleAccountError && <p className="right-sidebar-error" role="alert">{visibleAccountError}</p>}
+        {!visibleAccountError && suggestions.length === 0 && (
           <p className="muted right-sidebar-empty">No new suggestions right now.</p>
         )}
         {suggestions.map((account) => (
@@ -156,7 +171,7 @@ function RightSidebar({ posts = [], user }) {
           </div>
         ))}
         {followError && <p className="right-sidebar-error" role="alert">{followError}</p>}
-        {!accountError && <Link className="right-sidebar-more" to="/profile"><Users size={15}/> Find people</Link>}
+        {!visibleAccountError && <Link className="right-sidebar-more" to="/profile"><Users size={15}/> Find people</Link>}
       </section>
 
       <section className="card">

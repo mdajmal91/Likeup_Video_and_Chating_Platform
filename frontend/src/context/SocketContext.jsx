@@ -1,15 +1,9 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { io } from "socket.io-client";
 import { useAuth } from "./AuthContext.jsx";
-import { API_ORIGIN } from "../utils/api";
+import { getAccessToken, SOCKET_URL } from "../utils/api";
 
 const SocketContext = createContext(null);
-
-// Socket.IO must talk to the same backend as the REST API. With the same-origin
-// deployment this stays "/" so the session cookie rides the handshake; a
-// deliberately split deployment falls back to the configured API origin.
-const SOCKET_ORIGIN =
-  API_ORIGIN && API_ORIGIN !== window.location.origin ? API_ORIGIN : "/";
 
 // Normalize a raw socket/REST message into the shape Chat.jsx renders.
 // Chat renders attachments from fileUrl/fileType/fileName, so map attachment.*.
@@ -61,9 +55,9 @@ export function SocketProvider({ children }) {
   useEffect(() => {
     if (!userId) return undefined;
 
-    const newSocket = io(SOCKET_ORIGIN, {
-      // Cookie-based auth: the httpOnly likeup_session cookie is sent with the
-      // polling handshake. An explicit token is included when one is available.
+    const token = getAccessToken();
+    const newSocket = io(SOCKET_URL || "/", {
+      auth: { token },
       withCredentials: true,
       transports: ["websocket", "polling"],
       reconnection: true,

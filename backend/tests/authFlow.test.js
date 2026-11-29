@@ -81,12 +81,16 @@ after(async () => {
   User.findById = originalFindById;
 });
 
-test("valid login issues the httpOnly session cookie and restores the user", async () => {
+test("valid login issues a token and the httpOnly session cookie", async () => {
   const login = await postJson("/api/auth/login", loginBody());
 
   assert.equal(login.response.status, 200);
   assert.equal(login.body.success, true);
   assert.equal(login.body.user.id, String(fakeUser._id));
+  assert.equal(typeof login.body.token, "string");
+  assert.ok(login.body.token.length > 20);
+  assert.equal(login.body.token.includes(String(fakeUser._id)), false);
+  assert.equal("password" in login.body.user, false);
 
   const setCookie = login.response.headers.get("set-cookie") || "";
   assert.match(setCookie, /likeup_session=/);
@@ -100,6 +104,23 @@ test("valid login issues the httpOnly session cookie and restores the user", asy
 
   assert.equal(me.response.status, 200);
   assert.equal(me.body.user.id, String(fakeUser._id));
+});
+
+test("a bearer token works without a cookie and is rejected when absent", async () => {
+  const login = await postJson("/api/auth/login", loginBody());
+  const token = login.body.token;
+
+  const anonymous = await jsonRequest("/api/auth/me");
+
+  assert.equal(anonymous.response.status, 401);
+  assert.equal(anonymous.body.code, "AUTH_REQUIRED");
+
+  const authenticated = await jsonRequest("/api/auth/me", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  assert.equal(authenticated.response.status, 200);
+  assert.equal(authenticated.body.user.id, String(fakeUser._id));
 });
 
 test("invalid login does not create a session", async () => {
@@ -154,7 +175,7 @@ test("logout invalidates the token version and login works again", async () => {
   assert.equal(restored.body.user.id, String(fakeUser._id));
 });
 
-test("rememberMe=false uses a browser-session cookie", async () => {
+test("rememberMe=false still returns a token and an expiring cookie", async () => {
   const login = await postJson(
     "/api/auth/login",
     loginBody({ rememberMe: false })
@@ -162,8 +183,9 @@ test("rememberMe=false uses a browser-session cookie", async () => {
   const setCookie = login.response.headers.get("set-cookie") || "";
 
   assert.equal(login.response.status, 200);
+  assert.ok(login.body.token);
   assert.match(setCookie, /HttpOnly/i);
-  assert.doesNotMatch(setCookie, /Max-Age=/);
+  assert.match(setCookie, /Max-Age=604800/);
 });
 
 test("unrelated media 401 does not look like a session rejection", async () => {
@@ -201,4 +223,12 @@ test("CORS allows credentialed requests from the production SPA origin", async (
     response.headers.get("access-control-allow-credentials"),
     "true"
   );
+});
+
+test("the root health route returns 200 JSON", async () => {
+  const { response, body } = await jsonRequest("/health");
+
+  assert.equal(response.status, 200);
+  assert.equal(body.success, true);
+  assert.equal(body.status, "ok");
 });

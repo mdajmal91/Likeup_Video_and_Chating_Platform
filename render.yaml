@@ -33,6 +33,8 @@ services:
       # explicit entry ensures it is set even before the first deploy resolves.
       - key: CLIENT_URL
         value: https://likeup-video-and-chating-platform-1.onrender.com
+      - key: FRONTEND_URL
+        value: https://likeup-video-and-chating-platform-1.onrender.com
       - key: VITE_API_URL
         value: ""
       - key: VITE_MEDIA_URL

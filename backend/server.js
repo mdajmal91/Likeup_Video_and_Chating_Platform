@@ -19,6 +19,12 @@ import {
 
 const PORT = Number(process.env.PORT || 5001);
 
+for (const name of ["JWT_SECRET", "MONGO_URI", "FRONTEND_URL"]) {
+  if (!(process.env[name] || "").trim()) {
+    console.warn(`Missing required environment variable: ${name}`);
+  }
+}
+
 let server;
 let socketServer;
 let cleanupTimer;

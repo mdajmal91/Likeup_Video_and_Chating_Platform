@@ -1,5 +1,6 @@
 export const GUEST_SESSION_KEY = "likeup_guest_profile";
 export const GUEST_FLAG_KEY = "likeup_guest";
+export const TOKEN_KEY = "token";
 
 export const SESSION_REJECTION_REASONS = new Set([
   "NO_SESSION",
@@ -66,7 +67,32 @@ export function clearLegacyAuth(storage = browserStorage()) {
     storage?.localStorage?.removeItem("likeup_token");
     storage?.localStorage?.removeItem("likeup_user");
   } catch {
-    // Server cookie authentication is used.
+    return;
+  }
+}
+
+export function getAccessToken(storage = browserStorage()) {
+  try {
+    return String(storage?.localStorage?.getItem(TOKEN_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function setAccessToken(token, storage = browserStorage()) {
+  try {
+    if (token) storage?.localStorage?.setItem(TOKEN_KEY, token);
+    else storage?.localStorage?.removeItem(TOKEN_KEY);
+  } catch {
+    return;
+  }
+}
+
+export function clearAccessToken(storage = browserStorage()) {
+  try {
+    storage?.localStorage?.removeItem(TOKEN_KEY);
+  } catch {
+    return;
   }
 }
 

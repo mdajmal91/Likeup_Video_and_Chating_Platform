@@ -36,8 +36,8 @@ app.set("trust proxy", 1);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// The Vite production build. Serving it from this service keeps the frontend
-// and the API on one origin, so the httpOnly session cookie is first-party.
+// The Vite production build. This service can also serve the SPA, but the
+// deployed frontend may live on a separate Render static-site origin.
 const clientDistDirectory = process.env.CLIENT_DIST_DIR
   ? path.resolve(process.env.CLIENT_DIST_DIR)
   : path.resolve(__dirname, "..", "frontend", "dist");
@@ -82,30 +82,31 @@ fs.mkdirSync(uploadDirectory, { recursive: true });
 // CORS configuration
 const allowedOrigins = createAllowedOrigins();
 
-// CORS
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (isAllowedOrigin(origin, allowedOrigins))
-        return callback(null, true);
+const corsOptions = {
+  origin(origin, callback) {
+    if (isAllowedOrigin(origin, allowedOrigins))
+      return callback(null, true);
 
-      return callback(new Error("Origin is not allowed by CORS."));
-    },
-    credentials: true,
-    allowedHeaders: [
-      "Accept",
-      "Authorization",
-      "Content-Type",
-      "Range",
-    ],
-    exposedHeaders: [
-      "Accept-Ranges",
-      "Content-Range",
-      "Content-Length",
-      "Content-Type",
-    ],
-  })
-);
+    return callback(new Error("Origin is not allowed by CORS."));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Accept",
+    "Authorization",
+    "Content-Type",
+    "Range",
+  ],
+  exposedHeaders: [
+    "Accept-Ranges",
+    "Content-Range",
+    "Content-Length",
+    "Content-Type",
+  ],
+};
+
+app.use(cors(corsOptions));
+app.options(/.*/, cors(corsOptions));
 
 // Security
 const scriptHashes = hasClientBuild
@@ -131,6 +132,13 @@ app.use(cookieParser());
 // Health
 app.use("/api/health", healthRoutes);
 app.get("/api/ready", readyHandler);
+app.get("/health", (_req, res) => {
+  res.status(200).json({
+    success: true,
+    status: "ok",
+    message: "LikeUp backend is running",
+  });
+});
 
 // Static SPA assets. Hashed asset filenames can be cached hard; the HTML shell
 // must always be revalidated so a new deploy is picked up immediately.

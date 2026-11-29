@@ -19,7 +19,7 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { getUsers } from "../utils/storage";
 import { confirmAction } from "../utils/feedback";
-import api, { API_BASE_URL } from "../utils/api";
+import api, { API_BASE_URL, getAccessToken } from "../utils/api";
 import { detectAudioTrackPresence } from "../utils/mediaAudio";
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
@@ -121,6 +121,8 @@ function uploadCloudinaryChunk(uploadId, blob, start, total, partNumber, signal,
     xhr.open("POST", `${API_BASE_URL}/uploads/cloudinary/${encodeURIComponent(uploadId)}/chunk`);
     xhr.withCredentials = true;
     xhr.timeout = 10 * 60 * 1000;
+    const token = getAccessToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.setRequestHeader("Content-Range", `bytes ${start}-${start + blob.size - 1}/${total}`);
     xhr.upload.onprogress = (event) => event.lengthComputable && onProgress(event.loaded);
     xhr.onload = () => {
