@@ -14,6 +14,7 @@ import { authLog, describeApiError } from "../utils/authDiagnostics";
 import {
   clearGuestSession,
   clearLegacyAuth,
+  isStaleAuthRequiredEvent,
   isStaleSessionResult,
   readGuestSession,
   saveGuestSession,
@@ -34,10 +35,12 @@ const UNVERIFIED_SESSION = Symbol("unverified-session");
 // A login, register, logout or guest action moves the revision forward, so a
 // stale response can never overwrite the newer credential state.
 let credentialRevision = 0;
+let lastCredentialChangeAt = 0;
 let currentUserRequest = null;
 
 function bumpCredentialRevision() {
   credentialRevision += 1;
+  lastCredentialChangeAt = Date.now();
   return credentialRevision;
 }
 
@@ -173,6 +176,18 @@ export function AuthProvider({ children }) {
         serverReason: detail.serverReason || "",
         path: window.location.pathname,
       });
+
+      if (
+        isStaleAuthRequiredEvent({
+          startedAt: detail.startedAt,
+          credentialChangedAt: lastCredentialChangeAt,
+        })
+      ) {
+        authLog("stale_auth_required_ignored", {
+          serverReason: detail.serverReason || "",
+        });
+        return;
+      }
 
       const verified = await verifySession().catch((error) => {
         // Offline or the database is down: the session is unknown, not dead.
@@ -419,6 +434,8 @@ export function AuthProvider({ children }) {
 
     // A newer login/logout/guest action already decided the outcome.
     if (authenticatedUser === IGNORED_VERIFICATION) return undefined;
+
+    setSessionUnavailable(false);
 
     if (!authenticatedUser) {
       setUser(readGuestSession());

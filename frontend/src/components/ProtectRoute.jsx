@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
@@ -12,21 +12,22 @@ export default function ProtectRoute({ reason = "Sign in to continue" }) {
   } = useAuth();
   const location = useLocation();
 
-  useEffect(() => {
-    if (isLoading || sessionUnavailable || isAuthenticated) return undefined;
+  const retry = useCallback(() => {
+    void refreshUser().catch(() => {});
+  }, [refreshUser]);
 
-    const retry = () => {
-      void refreshUser().catch(() => {});
-    };
-    const timer = window.setTimeout(retry, 8000);
+  useEffect(() => {
+    if (isLoading || isAuthenticated) return undefined;
+
+    const timer = window.setInterval(retry, 8000);
 
     window.addEventListener("likeup-backend-recovered", retry);
 
     return () => {
-      window.clearTimeout(timer);
+      window.clearInterval(timer);
       window.removeEventListener("likeup-backend-recovered", retry);
     };
-  }, [isAuthenticated, isLoading, sessionUnavailable, refreshUser]);
+  }, [isAuthenticated, isLoading, retry]);
 
   useEffect(() => {
     if (!isLoading && !sessionUnavailable && !isAuthenticated) {
@@ -42,6 +43,23 @@ export default function ProtectRoute({ reason = "Sign in to continue" }) {
     reason,
   ]);
 
-  if (isLoading || sessionUnavailable) return null;
+  if (isLoading) return null;
+
+  if (isAuthenticated) return <Outlet />;
+
+  if (sessionUnavailable) {
+    return (
+      <section className="card">
+        <h1>Session unavailable</h1>
+        <p className="muted">
+          We couldn’t verify your session. Check your connection and try again.
+        </p>
+        <button type="button" className="primary-button" onClick={retry}>
+          Retry
+        </button>
+      </section>
+    );
+  }
+
   return <Outlet />;
 }

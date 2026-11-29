@@ -50,6 +50,15 @@ export function isSessionEndpoint(config) {
   return SESSION_ENDPOINT_PATTERN.test(requestPath(config));
 }
 
+api.interceptors.request.use((config) => {
+  config.metadata = {
+    ...config.metadata,
+    startedAt: Date.now(),
+  };
+
+  return config;
+});
+
 api.interceptors.response.use(
   (response) => response,
 
@@ -90,6 +99,7 @@ api.interceptors.response.use(
               "Your session expired. Please sign in again.",
             serverReason: payload.reason || "",
             redirectTo: window.location.pathname + window.location.search,
+            startedAt: error.config?.metadata?.startedAt || Date.now(),
           },
         })
       );

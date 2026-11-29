@@ -90,3 +90,10 @@ export function isStaleSessionResult({
     resultRevision !== expectedRevision
   );
 }
+
+export function isStaleAuthRequiredEvent({ startedAt, credentialChangedAt }) {
+  const started = Number(startedAt) || 0;
+  const changed = Number(credentialChangedAt) || 0;
+
+  return started > 0 && changed > 0 && started < changed;
+}

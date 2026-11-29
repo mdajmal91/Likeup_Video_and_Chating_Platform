@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   clearGuestSession,
   isSessionRejection,
+  isStaleAuthRequiredEvent,
   isStaleSessionResult,
   readGuestSession,
   saveGuestSession,
@@ -37,6 +38,32 @@ test("a verification started before logout cannot restore the old session", () =
       currentRevision: 2,
     }),
     true
+  );
+});
+
+test("a 401 from before login cannot reopen the sign-in prompt after login", () => {
+  assert.equal(
+    isStaleAuthRequiredEvent({
+      startedAt: 1000,
+      credentialChangedAt: 2000,
+    }),
+    true
+  );
+
+  assert.equal(
+    isStaleAuthRequiredEvent({
+      startedAt: 3000,
+      credentialChangedAt: 2000,
+    }),
+    false
+  );
+
+  assert.equal(
+    isStaleAuthRequiredEvent({
+      startedAt: 0,
+      credentialChangedAt: 2000,
+    }),
+    false
   );
 });
 
