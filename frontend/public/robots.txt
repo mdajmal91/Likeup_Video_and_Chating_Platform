@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://likeup-video-and-chating-platform-1.onrender.com/sitemap.xml
